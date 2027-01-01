@@ -890,6 +890,25 @@ test('a job kept from another prompt neither replaces nor spoils the current vid
   assert.deepEqual([c.get('v').outputs.video.url, c.count('/video')], ['/m/2.mp4', 2])
 })
 
+test('a refused redo is not taken for one that is on its way because of an older kept job', async () => {
+  const [o, route] = videoOnly()
+  const c = make([aVideo('v'), reviewOf('r', { autoRetry: true, maxRetries: 2 })], [['v', 'video', 'r', 'video']], route)
+  await c.engine.runNode('v')
+  o.ready = false
+  c.engine.setParams('v', { prompt: 'y' })
+  const run = c.engine.runNode('v')
+  await until(() => c.get('v').job?.id)
+  c.engine.stop()
+  await run
+  c.engine.setParams('v', { prompt: 'v' })
+  Object.assign(o, { refuse: true, review: () => FAIL })
+  await c.engine.runChanged()
+  assert.deepEqual([look(c), pendingOf(c), c.get('r').status, c.get('v').job.id], [{ v: 'fresh', r: 'fresh' }, 0, 'done', 'job2'])
+  c.calls.length = 0
+  await c.engine.runChanged()
+  assert.equal(c.calls.length, 0)
+})
+
 test('a refused redo leaves a video without a chosen model current', async () => {
   const [o, route] = videoOnly({ at: MEDIA, review: () => FAIL })
   const c = make([{ id: 'v', type: 'video', status: 'done', params: { prompt: 'x' }, outputs: { video: { type: 'video', url: `${MEDIA}0.mp4` } } }, reviewOf('r', { autoRetry: true, maxRetries: 1 })], [['v', 'video', 'r', 'video']], route)

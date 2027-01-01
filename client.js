@@ -1649,13 +1649,15 @@ window.__ModuleLoader__.load({
           const settleGroup = async (group) => {
             const results = new Map();
             for (const [id, first] of group.firsts) results.set(id, await first);
+            const looked = new Set(); // each review looks at a version once here, whatever is edited meanwhile
             while (!ac.signal.aborted) {
               const video = ((find(group.src) || {}).outputs || {}).video;
               const behind = video && [...results.keys()].find((id) => {
                 const r = ((find(id) || {}).outputs || {}).__review;
-                return results.get(id) !== 'fail' && acts.get(id) !== 'blocked' && !held.has(id) && videoAbove(id) === group.src && r && r.video && r.video.url !== video.url;
+                return results.get(id) !== 'fail' && acts.get(id) !== 'blocked' && !held.has(id) && videoAbove(id) === group.src && !looked.has(`${id} ${video.url}`) && r && r.video && r.video.url !== video.url;
               });
               if (!behind) break;
+              looked.add(`${behind} ${video.url}`);
               results.set(behind, await runOne(behind, ac.signal, redos.get(behind)));
             }
             return results;
