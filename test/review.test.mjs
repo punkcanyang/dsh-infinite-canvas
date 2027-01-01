@@ -281,3 +281,186 @@ test('a set of pictures is handed back whole', async () => {
   c.engine.pickVersion('r', `${MEDIA}a2.png`)
   assert.deepEqual([c.get('i').outputs.image.urls.map((u) => u.slice(-6, -4)), c.file('r', 'fail'), c.states().r], [['a2', 'b2'], 'a2', 'fresh'])
 })
+
+const reload = (c) => c.store.set(T.normalizeDoc(JSON.parse(JSON.stringify(c.store.get()))))
+const two = (extra = []) => [['v', 'video', 'a', 'video'], ['v', 'video', 'b', 'video'], ...extra]
+
+test('a version is filed under the request it was made from, also when that is edited while it is judged', async () => {
+  let c
+  c = make([video(), review('b', { autoRetry: false }), review('a', { maxRetries: 1 })], two(), (f, who) => ({ a: { v1: 50, v2: 50 }, b: { v1: 99, v2: 20 } })[who][f],
+    async (p, body, o) => {
+      if (p !== '/review' || o.videos !== 1) return
+      if (body.criteria[0].text === 'a') c.engine.setParams('v', { prompt: 'NEW' })
+      else await until(() => o.videos === 2 && c.file('v', 'video') === 'v2')
+    })
+  await c.engine.runChanged()
+  assert.deepEqual([c.file('v', 'video'), c.states().v], ['v2', 'fresh'])
+  assert.deepEqual(c.review('b').versions.map((v) => v.url), [`${MEDIA}v2.mp4`])
+  const [first, second] = c.review('a').versions
+  assert.notEqual(first.made, second.made)
+  c.engine.pickVersion('a', `${MEDIA}v1.mp4`)
+  assert.equal(c.states().v, 'stale') // it answers the old prompt
+})
+
+test('reviews run one at a time do not bring back what was replaced by hand', async () => {
+  const c = make([video(), review('a'), review('b')], two(), (f) => ({ v1: 65, v2: 50, v3: 30, v4: 40, v5: 35, v6: 20 })[f] ?? 10)
+  await c.engine.runChanged()
+  assert.equal(c.file('v', 'video'), 'v1')
+  await c.engine.runNode('v')
+  await c.engine.runNode('a')
+  assert.equal(c.file('v', 'video'), 'v4')
+  await c.engine.runNode('b')
+  assert.equal(c.file('v', 'video'), 'v4')
+})
+
+test('a review run alone respects a pick and what the other reviews have said', async () => {
+  const c = make([video(), review('a'), review('b', { autoRetry: false })], two(), (f, who) => ({ a: { v1: 65, v2: 50, v3: 30 }, b: { v1: 90, v2: 90, v3: 90 } })[who][f] ?? 10)
+  await c.engine.runChanged()
+  c.engine.pickVersion('a', `${MEDIA}v3.mp4`)
+  await c.engine.askAgain('b')
+  await until(() => !c.engine.isRunning())
+  assert.deepEqual([c.file('v', 'video'), c.review('a').picked, c.review('b').picked, c.states().a, c.pending()], ['v3', true, true, 'fresh', 0])
+
+  const d = make([video(), review('r', { maxRetries: 1 }), review('b')], [['v', 'video', 'r', 'video'], ['v', 'video', 'b', 'video']], (f, who) => ({ r: { v1: 80, v2: 75 }, b: { v1: 10, v2: 95 } })[who][f] ?? 5)
+  await d.engine.runChanged()
+  assert.equal(d.file('v', 'video'), 'v2')
+  await d.engine.askAgain('r')
+  await until(() => !d.engine.isRunning())
+  assert.deepEqual([d.file('v', 'video'), d.states().b, d.count('/video')], ['v2', 'fresh', 2])
+})
+
+test('judging again a version that was picked keeps it unless a new one passes', async () => {
+  const go = async (last) => {
+    const c = make([video(), review()], [['v', 'video', 'r', 'video']], (f) => ({ v1: 65, v2: 50, v3: 30, v4: 20, v5: last })[f])
+    await c.engine.runChanged()
+    c.engine.pickVersion('r', `${MEDIA}v3.mp4`)
+    c.engine.askAgain('r'); c.engine.answer(true)
+    await until(() => !c.engine.isRunning())
+    return c.file('v', 'video')
+  }
+  assert.deepEqual([await go(25), await go(95)], ['v3', 'v5'])
+})
+
+test('a video still being made does not replace a version picked meanwhile', async () => {
+  const c = make([video(), review()], [['v', 'video', 'r', 'video']], scores({ v1: 65, v2: 50, v3: 90 }))
+  c.o.ready = (n) => n !== 3
+  const run = c.engine.runChanged()
+  await until(() => c.get('v').job?.id === 'job3')
+  c.engine.stop()
+  await run
+  c.engine.pickVersion('r', `${MEDIA}v1.mp4`)
+  c.o.ready = () => true
+  reload(c)
+  c.engine.recover()
+  await tick(40)
+  assert.deepEqual([c.file('v', 'video'), c.states().v, c.states().r, c.pending()], ['v1', 'fresh', 'fresh', 0])
+  assert.equal(c.get('v').job.id, 'job3')
+  await c.engine.resumeJob('v') // still there to be fetched by hand
+  assert.equal(c.file('v', 'video'), 'v3')
+})
+
+test('a version a person passed is not replaced by one that failed', async () => {
+  const c = make([video(), review('r', { maxRetries: 1 }), { id: 's', type: 'note', text: 'brief' }, { id: 'x', type: 'template', params: { template: '{{a}}' } }], [['v', 'video', 'r', 'video'], ['s', 'text', 'x', 'a'], ['x', 'text', 'r', 'brief']],
+    (f) => (f === 'v1' ? 60 : { ...unreadable, checks: [{ id: 'ratio', ok: false, got: '1×1', want: '9:16' }] }))
+  await c.engine.runChanged()
+  assert.equal(c.get('r').status, 'manual')
+  c.engine.resolveReview('r', true)
+  c.engine.setParams('x', { template: '{{a}} ' })
+  await c.engine.runChanged()
+  assert.deepEqual([c.file('v', 'video'), c.file('r', 'pass'), c.count('/review')], ['v2', 'v2', 2])
+  // Another review that fails it may have it redone, but without success the approved one stays.
+  const table = { a: { v1: 65, v2: 'manual' }, b: { v1: 90, v2: 30 } }
+  let down = true
+  const d = make([video(), review('a', { maxRetries: 1 }), review('b')], two(), (f, who) => table[who][f] ?? 5, (p, body, o) => (p === '/review' && body.criteria[0].text === 'b' && o.videos === 2 && down ? json({ error: 'down' }, 502) : undefined))
+  await d.engine.runChanged()
+  assert.deepEqual([d.get('a').status, d.file('v', 'video')], ['manual', 'v2'])
+  d.engine.resolveReview('a', true)
+  down = false
+  await d.engine.runChanged()
+  assert.deepEqual([d.file('v', 'video'), d.review('a').byHand], ['v2', true])
+})
+
+test('of reviews that read each other, the later one cannot start an endless round of redos', async () => {
+  const c = make([image(), look('a'), look('b')], [['i', 'image', 'a', 'image'], ['i', 'image', 'b', 'image'], ['a', 'report', 'b', 'brief']], () => 30)
+  await c.engine.runChanged()
+  assert.deepEqual([c.count('/image'), c.pending()], [5, 0])
+  // A third review does not switch the video while another is still judging it.
+  const table = { a: { v1: 50, v2: 90 }, b: { v1: 90, v2: 90 }, c: { v1: 65, v2: 50 } }
+  const d = make([video(), review('a'), review('b', { autoRetry: false }), review('c', { autoRetry: false })], [...two([['a', 'report', 'b', 'brief']]), ['v', 'video', 'c', 'video']], (f, who) => table[who][f] ?? 5)
+  await d.engine.runChanged()
+  assert.deepEqual([d.count('/video'), d.file('v', 'video'), d.pending()], [2, 'v2', 0])
+})
+
+test('the best version is still chosen when the run was stopped just before that', async () => {
+  let c
+  c = make([video(), review('a'), review('b', { autoRetry: false }), { id: 'x', type: 'condition', params: { op: 'not_empty' } }], two([['v', 'video', 'x', 'value']]), (f, who) => (who === 'b' ? 90 : { v1: 65, v2: 50, v3: 30 }[f]),
+    (p, body) => { if (p === '/review' && body.criteria[0].text === 'b' && body.video.includes('v3') && !c.stopped) { c.stopped = true; c.engine.stop(); throw Object.assign(new Error('x'), { name: 'AbortError' }) } })
+  await c.engine.runChanged()
+  assert.equal(c.file('v', 'video'), 'v3')
+  await c.engine.runChanged()
+  assert.deepEqual([c.file('v', 'video'), c.file('x', 'true'), c.count('/video'), c.pending()], ['v1', 'v1', 3, 0])
+})
+
+test('an old canvas without a model in its video still compares the first version', async () => {
+  const c = make([{ ...video(), params: { prompt: 'v' } }, review()], [['v', 'video', 'r', 'video']], scores({ v0: 65, v1: 30, v2: 20 }))
+  c.store.set(T.normalizeDoc({ ...c.store.get(), notes: c.store.get().notes.map((n) => (n.id === 'v' ? { ...n, status: 'done', outputs: { video: { type: 'video', url: `${MEDIA}v0.mp4` } } } : n)) }))
+  await c.engine.runChanged()
+  assert.equal(c.file('v', 'video'), 'v0')
+})
+
+test('versions judged by earlier criteria stay within reach, and numbers stay with their version', async () => {
+  const c = make([video(), review()], [['v', 'video', 'r', 'video']], scores({ v1: 65, v2: 50, v3: 30 }))
+  await c.engine.runChanged()
+  c.engine.setParams('r', { passScore: 60, autoRetry: false })
+  await c.engine.runChanged()
+  assert.deepEqual(c.review().versions.map((v) => [v.n, v.url.slice(-6, -4), v.asked === c.review().asked]), [[1, 'v1', true], [2, 'v2', false], [3, 'v3', false]])
+  c.engine.pickVersion('r', `${MEDIA}v3.mp4`)
+  assert.deepEqual([c.file('v', 'video'), c.states().v, c.states().r], ['v3', 'fresh', 'stale'])
+  await c.engine.runChanged()
+  assert.deepEqual([c.file('v', 'video'), c.states().r, c.count('/video')], ['v3', 'fresh', 3])
+})
+
+test('one failed picture does not waste the answers for the others, and the run can be stopped until all are in', async () => {
+  const notes = [...Array(8).keys()].map((i) => ({ id: `u${i}`, type: 'input.image', params: { url: `${MEDIA}u${i}.png` } }))
+  let down = true
+  const c = make([...notes, look('r')], notes.map((n) => [n.id, 'image', 'r', 'image']), (f) => 70 + Number(f.slice(1)), (p, b) => (p === '/review' && b.image.includes('u1') && down ? json({ error: 'busy' }, 502) : undefined))
+  await c.engine.runChanged()
+  assert.deepEqual([c.get('r').status, c.get('r').error, c.count('/review')], ['error', 'busy', 8])
+  down = false
+  await c.engine.runChanged()
+  assert.deepEqual([c.get('r').status, c.file('r', 'pass'), c.count('/review'), c.review().versions.length], ['done', 'u7', 9, 8])
+  await c.engine.askAgain('r')
+  await until(() => !c.engine.isRunning())
+  assert.equal(c.count('/review'), 17) // asked for by hand: all of them
+  // Only the criteria changed, so another picture can still be picked.
+  c.engine.setParams('r', { passScore: 75 })
+  c.engine.pickVersion('r', `${MEDIA}u2.png`)
+  assert.equal(c.review().url, `${MEDIA}u2.png`)
+})
+
+test('removing a second link to the same picture does not block a decision', async () => {
+  const c = make([{ id: 'u', type: 'input.image', params: { url: `${MEDIA}u.png` } }, { id: 'w', type: 'input.image', params: { url: `${MEDIA}u.png` } }, look()], [['u', 'image', 'r', 'image'], ['w', 'image', 'r', 'image']], () => 'manual')
+  await c.engine.runChanged()
+  c.store.set((d) => ({ ...d, edges: d.edges.slice(0, 1) }))
+  c.engine.resolveReview('r', true)
+  assert.deepEqual([c.get('r').status, c.states().r], ['done', 'fresh'])
+})
+
+test('damaged reviews in a file are repaired and stop nothing', async () => {
+  const wrong = [5, 'x', {}, [null], [[]], null, true]
+  for (const bad of wrong) {
+    for (const key of ['checks', 'versions', 'criteria', 'history', 'frames', 'mustFailed', 'unrated', 'image', 'video', 'from', 'audio', 'summary', 'suggestions', 'score', 'n', 'made']) {
+      const r = { type: 'meta', ...verdict(40), total: 1, url: `${MEDIA}v1.mp4`, video: { type: 'video', url: `${MEDIA}v1.mp4` }, versions: [{ ...verdict(40), url: `${MEDIA}v1.mp4`, from: { type: 'video', url: `${MEDIA}v1.mp4` }, [key]: bad }], [key]: bad }
+      for (const node of [review('r', { maxRetries: 1 }), { ...look('r'), params: { model: 'm', criteria: 'a' } }]) {
+        const c = make([video(), image()], [['v', 'video', 'r', 'video']], () => 20)
+        c.store.set(T.normalizeDoc({ ...c.store.get(), notes: [...c.store.get().notes.map((n) => (n.id === 'v' ? { ...n, status: 'done', outputs: { video: r.versions?.[0]?.from || { type: 'video', url: `${MEDIA}v1.mp4` } } } : n)), { ...node, status: 'done', x: 0, y: 0, w: 1, h: 1, outputs: { __review: r } }] }))
+        for (const url of [`${MEDIA}v1.mp4`, 'x']) c.engine.pickVersion('r', url)
+        c.engine.resolveReview('r', true)
+        await c.engine.runNode('r')
+      }
+    }
+  }
+  const good = { type: 'meta', ...verdict(40), versions: [{ ...verdict(40), url: `${MEDIA}a.mp4`, n: 1, from: { type: 'video', url: `${MEDIA}a.mp4` } }], audio: { checked: true, hasAudio: true, meanVolume: -20, transcript: 'x' }, history: [{ attempt: 1, score: 40, video: `${MEDIA}a.mp4` }], video: { type: 'video', url: `${MEDIA}a.mp4` } }
+  const note = { ...review(), status: 'done', key: 'k', x: 0, y: 0, w: 1, h: 1, outputs: { __review: good } }
+  assert.deepEqual(T.normalizeDoc({ version: 2, edges: [], notes: [note] }).notes[0].outputs.__review, good)
+})

@@ -834,15 +834,19 @@ export function apply(ctx, config = {}) {
 
   const ffprobe = config.ffprobe || 'ffprobe'
 
-  async function probeVideo(file, signal) {
-    const out = await run(ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], signal)
+  /** Width and height are as shown: phones store upright pictures and clips lying on their side, with a note to turn them. */
+  async function probeVideo(file, signal, still) {
+    const out = await run(ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', ...(still ? ['-show_frames'] : []), file], signal)
     const j = JSON.parse(String(out))
     const v = (j.streams || []).find((s) => s.codec_type === 'video') || {}
     const fps = (() => { const [a, b] = String(v.avg_frame_rate || '0/1').split('/').map(Number); return b ? a / b : 0 })()
+    // For a picture the note is on its only frame, for a video on the stream.
+    const notes = [v, ...(still ? j.frames || [] : [])].flatMap((x) => [...(x.side_data_list || []).map((d) => d.rotation), x.tags && x.tags.rotate])
+    const turned = notes.some((angle) => Math.abs(Number(angle) || 0) % 180 === 90)
     return {
       duration: Number((j.format && j.format.duration) || v.duration || 0),
-      width: v.width || 0,
-      height: v.height || 0,
+      width: (turned ? v.height : v.width) || 0,
+      height: (turned ? v.width : v.height) || 0,
       fps: Math.round(fps * 100) / 100,
       hasAudio: (j.streams || []).some((s) => s.codec_type === 'audio'),
     }
@@ -927,7 +931,7 @@ export function apply(ctx, config = {}) {
   async function imageMaterial(body, signal) {
     const picture = await dataUrl(body.image)
     const sized = body.want && body.want.ratio
-    const { width = 0, height = 0 } = sized ? await probeVideo((await readMedia(body.image)).file, signal) : {}
+    const { width = 0, height = 0 } = sized ? await probeVideo((await readMedia(body.image)).file, signal, true) : {}
     const system = [
       'You are a strict quality reviewer for AI-generated images.',
       'You see one image.',

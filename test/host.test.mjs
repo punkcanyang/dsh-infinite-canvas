@@ -335,3 +335,19 @@ test('a canvas is never lost when the list cannot be written', async () => {
   assert.deepEqual(await find(), gone)
   assert.equal((await post('/trash/restore', { file: gone.file })).meta.id, 'safe-1')
 })
+
+test('pictures and clips stored on their side are measured as they are shown', { skip: !ffmpeg && 'ffmpeg is not installed' }, async () => {
+  const at = (name) => path.join(data, 'media', name)
+  const ff = (...args) => spawnSync('ffmpeg', ['-y', '-loglevel', 'error', ...args])
+  ff('-f', 'lavfi', '-i', 'color=red:s=640x480', '-frames:v', '1', at('flat.jpg'))
+  const jpg = fs.readFileSync(at('flat.jpg'))
+  const turn = Buffer.from('ffe1' + '0022' + '457869660000' + '49492a0008000000' + '0100' + '1201' + '0300' + '01000000' + '06000000' + '00000000', 'hex') // EXIF orientation 6, as a phone writes it
+  fs.writeFileSync(at('phone.jpg'), Buffer.concat([jpg.subarray(0, 2), turn, jpg.subarray(2)]))
+  ff('-f', 'lavfi', '-i', 'testsrc=s=640x360:d=1', '-pix_fmt', 'yuv420p', at('flat.mp4'))
+  ff('-display_rotation', '90', '-i', at('flat.mp4'), '-c', 'copy', at('phone.mp4'))
+  const check = async (what, ratio) => { reset(); replies.push('{"criteria":[{"index":0,"score":9}]}'); const [c] = (await post('/review', { model: 'm', audio: false, ...what, criteria: [{ text: 'a' }], want: { ratio } })).checks; return [c.ok, c.got] }
+  assert.deepEqual(await check({ image: '/media/phone.jpg' }, '3:4'), [true, '480×640'])
+  assert.deepEqual(await check({ image: '/media/flat.jpg' }, '4:3'), [true, '640×480'])
+  assert.deepEqual(await check({ video: '/media/phone.mp4' }, '9:16'), [true, '360×640'])
+  assert.deepEqual(await check({ video: '/media/flat.mp4' }, '16:9'), [true, '640×360'])
+})
