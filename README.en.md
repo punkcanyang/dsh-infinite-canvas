@@ -123,7 +123,22 @@ If your gateway lacks an endpoint, only the nodes that use it stop working.
 
 Ports are coloured by type, and two ports that don't match won't connect. Write `{{input}}` in an instruction to insert what comes from upstream.
 
-Drag empty space to pan, use `⌘`/`Ctrl` + wheel to zoom, press `Delete` to remove the selected node or wire, and `Alt` + `←`/`→` to switch tabs. Closing a tab doesn't delete the canvas; it stays in the Library.
+## Controls and shortcuts
+
+| To | Do this |
+| --- | --- |
+| Pan, zoom | Drag empty space; `⌘`/`Ctrl` + wheel |
+| Select several nodes | Hold `Shift` and drag a box, or hold `Shift` and click them one by one; `⌘`/`Ctrl` + `A` selects all |
+| Undo, redo | `⌘`/`Ctrl` + `Z`, with `Shift` to redo; there are toolbar buttons too |
+| Copy, cut, paste | `⌘`/`Ctrl` + `C`, `X`, `V`, also into another canvas; `⌘`/`Ctrl` + `D` duplicates in place |
+| Delete | `Delete` or Backspace |
+| Switch tabs | `Alt` + `←`/`→` |
+
+Each canvas remembers its last 100 steps. Adding and removing nodes, linking, moving, resizing and changing settings can all be undone, and one drag or one burst of typing counts as a single step. Undo takes back your edits, never the results of a run: a video node deleted by mistake returns with its video, and a result made after a settings change stays where it is. The steps are gone after a page reload.
+
+Copied nodes keep their settings and the links between them. They carry no results, so a copy never passes for something that has already run.
+
+Closing a tab does not delete a canvas; it stays in the Library. If you did delete one, restore it from Recently deleted at the bottom of the Library.
 
 ## Data and security
 
@@ -132,7 +147,7 @@ Canvases, media and video jobs are stored on your machine in `~/.dsh/infinite-ca
 - Keys are read only on the dsh server. They never reach the web page or a canvas file.
 - Every endpoint sits behind dsh's login, and writes also have to come from the same origin.
 - Apart from the gateway itself, image downloads refuse addresses on your local network and anything that isn't an image.
-- Opening a canvas file from someone else strips media links that point to outside sites.
+- Opening a canvas file or pasting nodes from someone else strips media links that point to outside sites.
 
 A canvas file contains your prompts and results, so look through it before you share one. Please report security problems [privately](https://github.com/punkcanyang/dsh-infinite-canvas/security/advisories/new) and not in a public issue.
 
