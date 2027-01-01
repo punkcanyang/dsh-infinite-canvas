@@ -239,6 +239,19 @@ window.__ModuleLoader__.load({
         boardCount: '共 {n} 张', nodeCount: '{n} 个节点', opened: '已打开', noBoards: '还没有画布', noMatches: '没有匹配的画布',
         noOpenBoards: '没有打开的画布', loading: '加载中…', savedIn: '存档位置：{dir}', saveFailed: '保存失败：{msg}',
         importInvalid: '不是有效的画布文件', justNow: '刚刚', minutesAgo: '{n} 分钟前', hoursAgo: '{n} 小时前', daysAgo: '{n} 天前',
+        'st.manual': '待人工', 'st.interrupted': '已中断',
+        unparseable: '模型的回答读不懂，没有替你做决定', reviewUnparseable: '审核模型的回答读不懂，没有打分，也不会触发重做',
+        reviewIncomplete: '必过项没有得到评分，需要你来判断', modelSaid: '模型原话', unratedItems: '未评：{items}', notRated: '未评',
+        reviewAgain: '再审一次', markPass: '算通过', markFail: '算不通过', pickOne: '请选一个分支：', decidedByHand: '人工决定',
+        resolved: '已按你的决定放行，可以继续运行下游节点', optionsChanged: '分支选项已经改过，请重新运行这个节点',
+        slotWait: '排队中（同时运行数已满）', interruptedPartial: '已中断，内容不完整，不会传给下游',
+        jobWaiting: '正在等上游生成', jobKept: '这支视频可能还在上游生成，任务已保留', stopWaiting: '停止等待', resumeJob: '继续查询',
+        discardJob: '放弃任务', discardSure: '确定放弃？取不回来', stoppedWaiting: '已停止等待',
+        jobUnreachable: '连续多次连不上，任务已保留：{msg}', jobLostContact: '连接中断，任务已保留', jobNeverSent: '这次请求没有送到上游，没有生成视频，可以重新运行',
+        jobUncertain: '创建途中断线，不确定上游是否已生成（可能已计费），请到模型平台确认后再重跑',
+        redoPending: '重做的视频还没取回。取回后请再审一次',
+        confirmTitle: '要运行吗？', confirmNodes: '最多运行 {n} 个模型节点：{list}', confirmVideos: '新生成视频 {n} 支', confirmRedos: '审核不通过时，最多再重做 {n} 支视频',
+        confirmAdopt: '接着取回 {n} 支已在生成的视频', confirmReplace: '{n} 支视频还没取回：提示词没变就接着取回，变了会另外生成一支，旧的不再跟踪', confirmGo: '运行', listSep: '、',
       },
       en: {
         panel: 'Infinite canvas',
@@ -301,6 +314,19 @@ window.__ModuleLoader__.load({
         boardCount: '{n} total', nodeCount: '{n} nodes', opened: 'Open', noBoards: 'No canvases yet', noMatches: 'No matching canvases',
         noOpenBoards: 'No canvas is open', loading: 'Loading…', savedIn: 'Saved in {dir}', saveFailed: 'Save failed: {msg}',
         importInvalid: 'Not a valid canvas file', justNow: 'just now', minutesAgo: '{n} min ago', hoursAgo: '{n} h ago', daysAgo: '{n} d ago',
+        'st.manual': 'Needs you', 'st.interrupted': 'Interrupted',
+        unparseable: 'The model\'s reply could not be read, so no branch was chosen', reviewUnparseable: 'The reviewer\'s reply could not be read. Nothing was scored and no redo was started',
+        reviewIncomplete: 'A must-pass item was not rated, so this one is yours to judge', modelSaid: 'Model said', unratedItems: 'Not rated: {items}', notRated: 'not rated',
+        reviewAgain: 'Review again', markPass: 'Accept', markFail: 'Reject', pickOne: 'Pick a branch:', decidedByHand: 'Decided by hand',
+        resolved: 'Decision saved. You can run the nodes after this one', optionsChanged: 'The branches have changed. Run this node again',
+        slotWait: 'Waiting for a free slot', interruptedPartial: 'Interrupted. This text is incomplete and is not passed on',
+        jobWaiting: 'Waiting for the video', jobKept: 'This video may still be generating. Its job is kept', stopWaiting: 'Stop waiting', resumeJob: 'Keep checking',
+        discardJob: 'Discard job', discardSure: 'Discard for good?', stoppedWaiting: 'Stopped waiting',
+        jobUnreachable: 'Could not connect after several tries. The job is kept: {msg}', jobLostContact: 'Connection lost. The job is kept', jobNeverSent: 'The request never reached the gateway, so no video was made. You can run it again',
+        jobUncertain: 'The connection dropped while the video was being created. It may exist and may have been billed; check with your provider before running again',
+        redoPending: 'The regenerated video has not arrived yet. Review again once it has',
+        confirmTitle: 'Run this?', confirmNodes: 'Up to {n} model nodes: {list}', confirmVideos: 'New videos: {n}', confirmRedos: 'Extra videos if a review fails: up to {n}',
+        confirmAdopt: 'Videos already generating that will be picked up: {n}', confirmReplace: 'Videos not picked up yet: {n}. An unchanged prompt picks them up; a changed one makes a new video and stops tracking the old one', confirmGo: 'Run', listSep: ', ',
       },
     };
 
@@ -331,9 +357,68 @@ window.__ModuleLoader__.load({
     const toList = (v) => (v && v.type === 'list' ? (v.items || []).map((x) => x.text) : lines(toText(v)));
     const textOf = (values) => (values || []).map(toText).map((s) => s.trim()).filter(Boolean).join('\n\n');
     const sleep = (ms, signal) => new Promise((resolve, reject) => {
-      const id = setTimeout(resolve, ms);
-      if (signal) signal.addEventListener('abort', () => { clearTimeout(id); reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); }, { once: true });
+      if (signal && signal.aborted) { reject(abortError()); return; }
+      const stop = () => { clearTimeout(id); reject(abortError()); };
+      const id = setTimeout(() => { if (signal) signal.removeEventListener('abort', stop); resolve(); }, ms);
+      if (signal) signal.addEventListener('abort', stop, { once: true });
     });
+
+    const abortError = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
+    const isAbort = (e) => !!e && e.name === 'AbortError';
+    /** Short fingerprint of a request (cyrb53), used to tell whether a waiting video still matches the prompt. */
+    function fingerprint(value) {
+      const str = JSON.stringify(value);
+      let a = 0xdeadbeef;
+      let b = 0x41c6ce57;
+      for (let i = 0; i < str.length; i += 1) {
+        const ch = str.charCodeAt(i);
+        a = Math.imul(a ^ ch, 2654435761);
+        b = Math.imul(b ^ ch, 1597334677);
+      }
+      a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+      b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+      return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+    }
+
+    /** How many requests of each kind may run at once, across every open canvas. The Host may override these. */
+    const LIMITS = { text: 4, image: 2, video: 1 };
+    const gates = {};
+    function setLimits(next) {
+      for (const kind of Object.keys(LIMITS)) if (next && next[kind] >= 1) LIMITS[kind] = Math.floor(next[kind]);
+      for (const kind of Object.keys(gates)) pump(kind);
+    }
+    function pump(kind) {
+      const g = gates[kind];
+      while (g.queue.length && g.active < LIMITS[kind]) { g.active += 1; g.queue.shift()(); }
+    }
+    /** Run `fn` once a slot of this kind is free; `onWait` is called only when it has to queue. */
+    async function withSlot(kind, signal, onWait, fn) {
+      const g = gates[kind] || (gates[kind] = { active: 0, queue: [] });
+      if (signal && signal.aborted) throw abortError();
+      if (g.active < LIMITS[kind] && !g.queue.length) g.active += 1;
+      else {
+        onWait();
+        await new Promise((resolve, reject) => {
+          const go = () => { if (signal) signal.removeEventListener('abort', leave); resolve(); };
+          const leave = () => { const i = g.queue.indexOf(go); if (i >= 0) { g.queue.splice(i, 1); reject(abortError()); } };
+          g.queue.push(go);
+          if (signal) signal.addEventListener('abort', leave, { once: true });
+        });
+      }
+      try {
+        if (signal && signal.aborted) throw abortError();
+        return await fn();
+      } finally { g.active -= 1; pump(kind); }
+    }
+
+    /** What a runner returns when a person has to decide before anything downstream may run. */
+    class Hold { constructor(outputs) { this.outputs = outputs; } }
+    const POLL = { first: 4000, max: 30000, failures: 10 };
+    /** Modules that call a model, for the summary shown before a run. */
+    const MODEL_TYPES = ['llm', 'image', 'video', 'speech', 'stt', 'embed', 'rerank', 'review', 'decision'];
+    const redoLimit = (p) => (p.autoRetry ? Math.min(5, Math.max(1, Math.round(Number(p.maxRetries) || 1))) : 0);
+    /** A copy of a canvas must not claim the original's video jobs or half-finished runs. */
+    const withoutRuns = (doc) => ({ ...doc, notes: doc.notes.map(({ job, feedback, streaming, ...n }) => (job || n.status === 'running' || n.status === 'queued' ? { ...n, status: 'idle', statusText: '', error: null } : n)) });
 
     function createStore(init) {
       let state;
@@ -419,7 +504,7 @@ window.__ModuleLoader__.load({
 .dic-lib{position:absolute;left:8px;top:8px;bottom:8px;z-index:40;width:380px;max-width:calc(100% - 16px);display:flex;flex-direction:column;gap:10px;
   padding:12px 0 0;border-radius:12px;background:var(--dsw-alias-bg-overlay);border:1px solid var(--dsw-alias-border-l1);box-shadow:0 12px 36px rgba(0,0,0,.2);font-size:13px}
 .dic-lib-head{display:flex;align-items:center;gap:8px;padding:0 10px 0 14px}
-.dic-lib-search{margin:0 12px;flex:none}
+.dic-input.dic-lib-search{margin:0 12px;flex:none}
 .dic-lib-list{flex:1;min-height:0;overflow:auto;padding:0 6px 6px}
 .dic-lib-row{display:flex;align-items:center;gap:8px;padding:8px;border-radius:8px;cursor:pointer;outline:none}
 .dic-lib-row:hover,.dic-lib-row:focus-visible{background:var(--dsw-alias-bg-layer-2)}
@@ -448,6 +533,7 @@ window.__ModuleLoader__.load({
 .dic-mod{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;box-shadow:0 2px 6px rgba(0,0,0,.06),0 8px 24px rgba(0,0,0,.08)}
 .dic-mod.st-running,.dic-mod.st-queued{border-color:var(--dsw-alias-brand-primary)}
 .dic-mod.st-error{border-color:var(--dsw-alias-state-error-primary)}
+.dic-mod.st-manual,.dic-mod.st-interrupted{border-color:#d97706}
 .dic-mod.st-skipped{opacity:.55;border-style:dashed}
 .dic-node.dic-sel{box-shadow:0 0 0 2px var(--dsw-alias-brand-primary),0 6px 20px rgba(0,0,0,.18)}
 .dic-node-bar{position:absolute;left:0;bottom:100%;margin-bottom:6px;display:flex;gap:4px;align-items:center;padding:4px 6px;
@@ -473,7 +559,15 @@ window.__ModuleLoader__.load({
 .dic-pill.st-done{color:var(--dsw-alias-state-success-primary)}
 .dic-pill.st-error{color:var(--dsw-alias-state-error-primary)}
 .dic-pill.st-running,.dic-pill.st-queued{color:var(--dsw-alias-brand-primary)}
+.dic-pill.st-manual,.dic-pill.st-interrupted{color:#d97706}
 .dic-head-spacer{margin-left:auto}
+.dic-callout{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-radius:8px;border:1px solid #d97706;font-size:12px;line-height:1.5}
+.dic-callout .dic-raw{max-height:96px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-secondary);user-select:text;-webkit-user-select:text}
+.dic-veil{position:absolute;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);cursor:default}
+.dic-dialog{width:360px;max-width:calc(100% - 32px);box-sizing:border-box;display:flex;flex-direction:column;gap:10px;padding:18px;border-radius:12px;outline:none;
+  background:var(--dsw-alias-bg-overlay);border:1px solid var(--dsw-alias-border-l1);box-shadow:0 16px 48px rgba(0,0,0,.3);line-height:1.55}
+.dic-dialog ul{margin:0;padding-left:18px}
+.dic-dialog strong{font-size:14px}
 .dic-spin{width:9px;height:9px;border-radius:50%;border:2px solid var(--dsw-alias-border-l2);border-top-color:var(--dsw-alias-brand-primary);animation:dic-spin .8s linear infinite;flex:none}
 @keyframes dic-spin{to{transform:rotate(360deg)}}
 .dic-ports{position:relative;flex:none;border-bottom:1px solid var(--dsw-alias-border-l1)}
@@ -500,7 +594,7 @@ window.__ModuleLoader__.load({
 .dic-select:focus,.dic-input:focus,.dic-area:focus{border-color:var(--dsw-alias-brand-primary)}
 .dic-meta{font-size:11px;color:var(--dsw-alias-label-secondary)}
 .dic-err{font-size:12px;color:var(--dsw-alias-state-error-primary);white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text}
-.dic-primary{height:26px;padding:0 10px;border:none;border-radius:7px;background:var(--dsw-alias-brand-primary);color:#fff;font:inherit;font-size:12px;font-weight:600;cursor:pointer}
+.dic-primary{height:26px;padding:0 10px;border:none;border-radius:7px;background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-label-primary-foreground,#fff);font:inherit;font-size:12px;font-weight:600;cursor:pointer}
 .dic-ghost{height:26px;padding:0 9px;border:1px solid var(--dsw-alias-border-l1);border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer}
 .dic-ghost:hover{background:var(--dsw-alias-bg-layer-2)}
 .dic-ghost.dic-rec{color:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary)}
@@ -521,7 +615,7 @@ window.__ModuleLoader__.load({
 .dic-switch.dic-on{background:var(--dsw-alias-brand-primary)}
 .dic-switch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
 .dic-knob{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s}
-.dic-switch.dic-on .dic-knob{transform:translateX(12px)}
+.dic-switch.dic-on .dic-knob{transform:translateX(12px);background:var(--dsw-alias-label-primary-foreground,#fff)}
 .dic-audio{margin:0 8px 6px;padding:6px 8px;border-radius:6px;background:var(--dsw-alias-bg-layer-1);display:flex;flex-direction:column;gap:4px}
 .dic-transcript{font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text;border-left:2px solid var(--dsw-alias-border-l2);padding-left:8px}
 .dic-frames{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:8px}
@@ -531,6 +625,7 @@ window.__ModuleLoader__.load({
 .dic-crit-score{flex:none;min-width:22px;text-align:center;border-radius:5px;font-weight:700;font-variant-numeric:tabular-nums;color:#fff;padding:0 3px}
 .dic-ok .dic-crit-score{background:#16a34a}
 .dic-bad .dic-crit-score{background:#dc2626}
+.dic-unrated .dic-crit-score{background:#64748b}
 .dic-choice{display:inline-flex;align-items:center;gap:6px;margin:8px 8px 0;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600;color:#fff}
 .dic-preview img{max-width:100%;max-height:180px;display:block;margin:0 auto;border-radius:6px}
 .dic-toolbar{position:absolute;top:12px;left:12px;z-index:10;display:flex;gap:4px;align-items:center;padding:4px;border-radius:10px;
@@ -538,9 +633,9 @@ window.__ModuleLoader__.load({
 .dic-btn{display:inline-flex;align-items:center;gap:6px;height:28px;min-width:28px;justify-content:center;padding:0 9px;border:none;border-radius:7px;
   background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;cursor:pointer}
 .dic-btn:hover{background:var(--dsw-alias-bg-layer-2)}
-.dic-btn.dic-run{background:var(--dsw-alias-brand-primary);color:#fff;font-weight:600}
+.dic-btn.dic-run{background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-label-primary-foreground,#fff);font-weight:600}
 .dic-btn.dic-run:hover{filter:brightness(1.08)}
-.dic-btn.dic-run.dic-stopping{background:var(--dsw-alias-state-error-primary)}
+.dic-btn.dic-run.dic-stopping{background:var(--dsw-alias-state-error-primary);color:#fff}
 .dic-btn:focus-visible,.dic-icon-btn:focus-visible,.dic-swatch:focus-visible,.dic-primary:focus-visible,.dic-ghost:focus-visible,.dic-menu-item:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 .dic-zoom{min-width:52px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}
 .dic-sep{width:1px;height:18px;background:var(--dsw-alias-border-l1);margin:0 2px}
@@ -598,10 +693,13 @@ window.__ModuleLoader__.load({
 
     // ------------------------------------------------------------ engine
 
-    function createEngine(store, modelStore, toastStore, t) {
+    function createEngine(store, modelStore, toastStore, t, { persist = async () => {} } = {}) {
       const prefs = readJSON(PREFS_KEY) || {};
       let current = null;
       const runState = createStore(() => ({ running: false }));
+      const confirm = createStore(() => null);
+      /** Video nodes being waited for: node id -> AbortController. Whoever holds the entry may write the node. */
+      const waits = new Map();
 
       const find = (id) => store.get().notes.find((n) => n.id === id);
       const update = (id, patch) => store.set((d) => ({ ...d, notes: d.notes.map((n) => (n.id === id ? { ...n, ...(typeof patch === 'function' ? patch(n) : patch) } : n)) }));
@@ -629,7 +727,7 @@ window.__ModuleLoader__.load({
         modelStore.set({ status: 'loading' });
         loading = fetch(API + '/models')
           .then(async (r) => { const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j; })
-          .then((j) => modelStore.set({ status: 'ready', ...j }))
+          .then((j) => { setLimits(j.limits); modelStore.set({ status: 'ready', ...j }); })
           .catch((e) => modelStore.set({ status: 'error', error: String(e.message || e) }))
           .finally(() => { loading = null; });
       }
@@ -641,9 +739,9 @@ window.__ModuleLoader__.load({
           body: JSON.stringify(body),
         });
         if (!res.ok) {
-          let msg = `${res.status}`;
-          try { const j = await res.json(); msg = j.error || msg; } catch (_) { /* not JSON */ }
-          throw new Error(msg);
+          let data = {};
+          try { data = await res.json(); } catch (_) { /* not JSON */ }
+          throw Object.assign(new Error(data.error || `${res.status}`), { status: res.status, code: data.code, data });
         }
         return res;
       }
@@ -684,17 +782,137 @@ window.__ModuleLoader__.load({
       }
 
       function reviewReport(r, attempt, total) {
-        const head = `${r.pass ? t('reviewPass') : t('reviewFail')} · ${tf(t, 'scoreOf', { score: r.score, pass: r.passScore })}` + (total > 1 ? ` · ${tf(t, 'attemptOf', { n: attempt, total })}` : '');
+        const word = r.verdict === 'manual' ? t('st.manual') : r.pass ? t('reviewPass') : t('reviewFail');
+        const head = `${word}${r.byHand ? `（${t('decidedByHand')}）` : ''}${r.score == null ? '' : ` · ${tf(t, 'scoreOf', { score: r.score, pass: r.passScore })}`}` + (total > 1 ? ` · ${tf(t, 'attemptOf', { n: attempt, total })}` : '');
         const a = r.audio || {};
         const audioLine = !a.checked ? '' : !a.hasAudio ? t('noAudioTrack')
           : [tf(t, 'audioLevels', { mean: a.meanVolume ?? '?', max: a.maxVolume ?? '?', silence: a.silenceSeconds ?? '?' }), a.transcript ? `${t('port.transcript')}：${a.transcript}` : ''].filter(Boolean).join('\n');
-        const rows = r.criteria.map((c) => `${c.score >= 6 ? '✓' : '✗'} ${c.must ? '[!] ' : ''}${c.text}（${c.score}/10）${c.comment ? `：${c.comment}` : ''}`);
+        const rows = r.criteria.map((c) => `${c.score == null ? '?' : c.score >= 6 ? '✓' : '✗'} ${c.must ? '[!] ' : ''}${c.text}（${c.score == null ? t('notRated') : `${c.score}/10`}）${c.comment ? `：${c.comment}` : ''}`);
         return [head, audioLine, '', ...rows, r.summary ? `\n${r.summary}` : '', r.suggestions && !r.pass ? `\n${t('suggestions')}：${r.suggestions}` : ''].filter((x) => x !== '').join('\n');
       }
       const feedbackOf = (r) => [
-        ...r.criteria.filter((c) => c.score < 6 || c.must && c.score < 6).map((c) => `- ${c.text}：${c.comment || `${c.score}/10`}`),
+        ...r.criteria.filter((c) => c.score != null && c.score < 6).map((c) => `- ${c.text}：${c.comment || `${c.score}/10`}`),
         r.suggestions ? `${t('suggestions')}：${r.suggestions}` : '',
       ].filter(Boolean).join('\n');
+
+      const branchOutputs = (options, input, index, reason) => {
+        const out = { reason: { type: 'text', text: reason || '' }, __choice: { type: 'meta', index, label: options[index] } };
+        options.forEach((_, i) => { out['o' + i] = i === index ? { type: 'text', text: input } : SKIP; });
+        return out;
+      };
+      const reviewOutputs = (r, video) => ({
+        pass: r.verdict !== 'manual' && r.pass ? video : SKIP,
+        fail: r.verdict !== 'manual' && !r.pass ? video : SKIP,
+        report: { type: 'text', text: reviewReport(r, r.attempts, r.total) },
+        score: r.score == null ? SKIP : { type: 'number', value: r.score },
+        transcript: r.audio && r.audio.transcript ? { type: 'text', text: r.audio.transcript } : SKIP,
+        __review: { ...r, type: 'meta', video },
+      });
+
+      /** Change a node's job, but only while it is still the same request. */
+      const setJob = (id, rid, patch) => update(id, (n) => (n.job && n.job.rid === rid ? { job: patch && { ...n.job, ...patch } } : {}));
+
+      /**
+       * Wait for the video a node has already asked for. The job stays on the node until the video
+       * is here or the gateway says it failed, so stopping, reloading or losing the connection never drops it.
+       */
+      async function waitForJob(id, signal, progress, delay = 0) {
+        let failures = 0;
+        let pause = POLL.first;
+        const rid = ((find(id) || {}).job || {}).rid;
+        if (delay) await sleep(delay, signal);
+        for (let polls = 1; ; polls += 1) {
+          const job = (find(id) || {}).job;
+          if (!job || job.rid !== rid) throw abortError(); // node deleted, or job discarded
+          let problem;
+          try {
+            const r = await fetch(API + (job.id ? `/video/${encodeURIComponent(job.id)}` : `/video-request/${encodeURIComponent(rid)}`), { signal });
+            const s = await r.json().catch(() => ({}));
+            if (!job.id) {
+              if (r.ok && s.id) { setJob(id, rid, { id: s.id }); persist(); failures = 0; continue; }
+              if (s.code === 'unknown-request') { setJob(id, rid, null); throw Object.assign(new Error(t('jobNeverSent')), { final: true }); }
+              if (s.code === 'uncertain') { setJob(id, rid, null); throw Object.assign(new Error(t('jobUncertain')), { final: true }); }
+            } else if (r.status === 404) {
+              throw Object.assign(new Error(s.error || t('failed')), { final: true });
+            } else if (r.ok && s.status === 'completed' && s.url) {
+              setJob(id, rid, null);
+              return { type: 'video', url: s.url };
+            } else if (r.ok && s.status === 'failed') {
+              setJob(id, rid, null);
+              throw Object.assign(new Error(s.error || t('failed')), { final: true });
+            }
+            if (r.ok && job.id) progress(s.status === 'queued' ? t('queued') : tf(t, 'in_progress', { p: Math.round(s.progress || 0) }));
+            else problem = s.error || String(r.status);
+          } catch (e) {
+            if (isAbort(e) || signal.aborted) throw abortError();
+            if (e.final) throw e;
+            problem = String(e.message || e);
+          }
+          if (problem) {
+            failures += 1;
+            if (failures >= POLL.failures) throw new Error(tf(t, 'jobUnreachable', { msg: problem }));
+          } else failures = 0;
+          // Steady for the first minute, then, or while the connection is down, less and less often.
+          if (problem || polls > 15) pause = Math.min(POLL.max, pause * 1.5);
+          else pause = POLL.first;
+          await sleep(pause, signal);
+        }
+      }
+
+      /** Record why a node stopped without a result. */
+      function settle(id, e) {
+        update(id, (n) => {
+          const stopped = isAbort(e);
+          const error = !stopped ? String((e && e.message) || e || t('failed')) : n.job ? t('stoppedWaiting') : t(n.streaming ? 'interruptedPartial' : 'interrupted');
+          return { status: stopped ? 'interrupted' : 'error', error, statusText: '', streaming: undefined };
+        });
+      }
+
+      /** Stop the loop that waits for a node's video; its job stays on the node. */
+      function takeOver(id) {
+        const ac = waits.get(id);
+        if (ac) { waits.delete(id); ac.abort(); }
+      }
+
+      /** Pick a kept video job back up, outside of any workflow run. */
+      async function resumeJob(id) {
+        const node = find(id);
+        if (!node || !node.job || waits.has(id)) return;
+        const ac = new AbortController();
+        waits.set(id, ac);
+        const mine = () => waits.get(id) === ac;
+        update(id, { status: 'running', error: null, statusText: t('jobWaiting') });
+        try {
+          const video = await waitForJob(id, ac.signal, (statusText) => { if (mine()) update(id, { statusText }); });
+          if (mine()) update(id, { status: 'done', outputs: { video }, error: null, statusText: '', ranAt: Date.now() });
+        } catch (e) {
+          if (mine()) settle(id, e);
+        } finally { if (mine()) waits.delete(id); }
+      }
+      function stopWaiting(id) { const ac = waits.get(id); if (ac) ac.abort(); }
+      function discardJob(id) {
+        takeOver(id);
+        update(id, (n) => ({ job: null, error: null, statusText: '', status: 'idle' }));
+      }
+
+      /** A person decides a review nobody could score. */
+      function resolveReview(id, pass) {
+        update(id, (n) => {
+          const r = (n.outputs || {}).__review;
+          if (n.status !== 'manual' || !r) return {};
+          return { status: 'done', error: null, outputs: reviewOutputs({ ...r, verdict: pass ? 'pass' : 'fail', pass, byHand: true }, r.video) };
+        });
+        toast(t('resolved'));
+      }
+      /** A person picks the branch a model could not. */
+      function resolveDecision(id, index) {
+        const n = find(id);
+        const pending = n && (n.outputs || {}).__pending;
+        if (!pending || n.status !== 'manual') return;
+        if (lines((n.params || {}).options).join('\n') !== pending.options.join('\n')) { toast(t('optionsChanged')); return; }
+        update(id, { status: 'done', error: null, outputs: branchOutputs(pending.options, pending.input, index, t('decidedByHand')) });
+        toast(t('resolved'));
+      }
 
       // Each runner receives the node, its params, the non-skipped values per input port, and helpers.
       const RUNNERS = {
@@ -702,10 +920,11 @@ window.__ModuleLoader__.load({
         'input.image': ({ p }) => { if (!p.url) throw new Error(t('needUpload')); return { image: { type: 'image', urls: [p.url] } }; },
         'input.audio': ({ p }) => { if (!p.url) throw new Error(t('needUpload')); return { audio: { type: 'audio', url: p.url } }; },
 
-        async llm({ node, p, inputs, signal, partial }) {
+        async llm({ node, p, inputs, signal, partial, slot }) {
           const prompt = composePrompt(inputs.prompt, p.prompt);
           if (!prompt) throw new Error(t('needPrompt'));
           const images = (inputs.image || []).flatMap((v) => v.urls || []);
+          return slot('text', async () => {
           const res = await post('/text', { model: modelOf(node, 'text'), system: p.system || undefined, prompt, images }, signal);
           const reader = res.body.getReader();
           const dec = new TextDecoder();
@@ -736,56 +955,70 @@ window.__ModuleLoader__.load({
           }
           if (!acc) throw new Error(t('emptyResult'));
           return { text: { type: 'text', text: acc } };
+          });
         },
 
-        async image({ node, p, inputs, signal }) {
+        async image({ node, p, inputs, signal, slot }) {
           const prompt = withFeedback(node, composePrompt(inputs.prompt, p.prompt));
           if (!prompt) throw new Error(t('needPrompt'));
           const refs = (inputs.ref || []).flatMap((v) => v.urls || []);
-          const j = await postJson('/image', { model: modelOf(node, 'image'), prompt, size: p.size || 'auto', images: refs }, signal);
+          const j = await slot('image', () => postJson('/image', { model: modelOf(node, 'image'), prompt, size: p.size || 'auto', images: refs }, signal));
           return { image: { type: 'image', urls: j.images || [] } };
         },
 
-        async video({ node, p, inputs, signal, progress }) {
+        async video({ node, p, inputs, signal, progress, slot, adopt }) {
           const prompt = withFeedback(node, composePrompt(inputs.prompt, p.prompt));
+          const waiting = (find(node.id) || {}).job;
+          // Something downstream needs this video and one is already on its way: take that one.
+          if (waiting && adopt) return { video: await waitForJob(node.id, signal, progress) };
           if (!prompt) throw new Error(t('needPrompt'));
           const frame = (inputs.frame || []).flatMap((v) => v.urls || [])[0];
-          const job = await postJson('/video', { model: modelOf(node, 'video'), prompt, seconds: p.seconds || 'auto', size: p.size || 'auto', image: frame }, signal);
-          progress(t('queued'));
-          for (;;) {
-            await sleep(4000, signal);
-            const r = await fetch(`${API}/video/${encodeURIComponent(job.id)}`, { signal });
-            const s = await r.json().catch(() => ({}));
-            if (r.status === 404) throw new Error(s.error || t('failed'));
-            if (!r.ok) continue;
-            if (s.status === 'completed' && s.url) return { video: { type: 'video', url: s.url } };
-            if (s.status === 'failed') throw new Error(s.error || t('failed'));
-            progress(s.status === 'queued' ? t('queued') : tf(t, 'in_progress', { p: Math.round(s.progress || 0) }));
-          }
+          const request = { model: modelOf(node, 'video'), prompt, seconds: p.seconds || 'auto', size: p.size || 'auto', image: frame };
+          const sig = fingerprint(request);
+          if (waiting && waiting.sig === sig) return { video: await waitForJob(node.id, signal, progress) };
+          return slot('video', async () => {
+            // Saved before sending, so a reload at any later moment can ask the Host what became of it.
+            const job = { rid: `v${uid()}`, sig, at: Date.now() };
+            update(node.id, { job });
+            await persist();
+            if (signal.aborted) { update(node.id, { job: null }); throw abortError(); }
+            progress(t('queued'));
+            try {
+              const made = await postJson('/video', { ...request, requestId: job.rid }, signal);
+              setJob(node.id, job.rid, { id: made.id });
+            } catch (e) {
+              if (isAbort(e)) throw e;
+              if (e.code === 'uncertain') { setJob(node.id, job.rid, null); throw new Error(t('jobUncertain')); }
+              if (e.status) { setJob(node.id, job.rid, null); throw e; }
+              throw new Error(t('jobLostContact'));
+            }
+            persist();
+            return { video: await waitForJob(node.id, signal, progress, POLL.first) };
+          });
         },
 
-        async speech({ node, p, inputs, signal }) {
+        async speech({ node, p, inputs, signal, slot }) {
           const text = textOf(inputs.text) || String(p.text || '').trim();
           if (!text) throw new Error(t('needText'));
           const model = modelOf(node, 'tts');
-          const j = await postJson('/speech', { model, input: text, voice: p.voice || undefined, rate: model === 'local:say' ? p.rate : undefined }, signal);
+          const j = await slot('text', () => postJson('/speech', { model, input: text, voice: p.voice || undefined, rate: model === 'local:say' ? p.rate : undefined }, signal));
           return { audio: { type: 'audio', url: j.url } };
         },
 
-        async stt({ node, p, inputs, signal }) {
+        async stt({ node, p, inputs, signal, slot }) {
           const audio = (inputs.audio || [])[0];
           if (!audio || !audio.url) throw new Error(t('needAudio'));
           const mode = p.mode === 'asr' ? 'asr' : 'chat';
-          const j = await postJson('/transcribe', { model: modelOf(node, mode === 'asr' ? 'asr' : 'audio'), audio: audio.url, mode, instruction: p.instruction || undefined }, signal);
+          const j = await slot('text', () => postJson('/transcribe', { model: modelOf(node, mode === 'asr' ? 'asr' : 'audio'), audio: audio.url, mode, instruction: p.instruction || undefined }, signal));
           if (!j.text) throw new Error(t('emptyResult'));
           return { text: { type: 'text', text: j.text } };
         },
 
-        async embed({ node, inputs, signal }) {
+        async embed({ node, inputs, signal, slot }) {
           const a = textOf(inputs.a);
           const b = textOf(inputs.b);
           if (!a) throw new Error(t('needText'));
-          const j = await postJson('/embed', { model: modelOf(node, 'embedding'), inputs: b ? [a, b] : [a] }, signal);
+          const j = await slot('text', () => postJson('/embed', { model: modelOf(node, 'embedding'), inputs: b ? [a, b] : [a] }, signal));
           const [va, vb] = j.vectors;
           const out = { vector: { type: 'vector', dims: j.dims, preview: va.slice(0, 6).map((x) => Number(x.toFixed(4))) }, score: SKIP };
           if (vb) {
@@ -796,25 +1029,29 @@ window.__ModuleLoader__.load({
           return out;
         },
 
-        async rerank({ node, p, inputs, signal }) {
+        async rerank({ node, p, inputs, signal, slot }) {
           const query = textOf(inputs.query) || String(p.query || '').trim();
           if (!query) throw new Error(t('needQuery'));
           const docs = (inputs.docs && inputs.docs.length) ? inputs.docs.flatMap(toList) : lines(p.docs);
           if (!docs.length) throw new Error(t('needDocs'));
-          const j = await postJson('/rerank', { model: modelOf(node, 'rerank'), query, documents: docs, topN: Number(p.topN) || 3 }, signal);
+          const j = await slot('text', () => postJson('/rerank', { model: modelOf(node, 'rerank'), query, documents: docs, topN: Number(p.topN) || 3 }, signal));
           const items = (j.results || []).map((r) => ({ text: r.text, score: Number(r.score.toFixed(4)) }));
           return { top: items.length ? { type: 'text', text: items[0].text } : SKIP, ranked: { type: 'list', items } };
         },
 
-        async decision({ node, p, inputs, signal }) {
+        async decision({ node, p, inputs, signal, slot }) {
           const options = lines(p.options);
           if (options.length < 2) throw new Error(t('needOptions'));
           const input = textOf(inputs.input);
           if (!input) throw new Error(t('needText'));
-          const j = await postJson('/decide', { model: modelOf(node, 'text'), question: p.question || '', options, input }, signal);
-          const out = { reason: { type: 'text', text: j.reason || '' }, __choice: { type: 'meta', index: j.index, label: j.label } };
-          options.forEach((_, i) => { out['o' + i] = i === j.index ? { type: 'text', text: input } : SKIP; });
-          return out;
+          let j;
+          try {
+            j = await slot('text', () => postJson('/decide', { model: modelOf(node, 'text'), question: p.question || '', options, input }, signal));
+          } catch (e) {
+            if (e.code !== 'unparseable') throw e;
+            return new Hold({ __pending: { type: 'meta', options, input, raw: e.data.raw || '' } });
+          }
+          return branchOutputs(options, input, j.index, j.reason);
         },
 
         condition({ p, inputs }) {
@@ -844,41 +1081,41 @@ window.__ModuleLoader__.load({
           return { true: pass ? value : SKIP, false: pass ? SKIP : value, __choice: { type: 'meta', index: pass ? 0 : 1, label: pass ? 'true' : 'false' } };
         },
 
-        async review({ node, p, inputs, signal, progress, regenerate }) {
+        async review({ node, p, inputs, signal, progress, regenerate, slot }) {
           let video = (inputs.video || [])[0];
           if (!video || !video.url) throw new Error(t('needVideo'));
           const criteria = parseCriteria(p.criteria);
           if (!criteria.length) throw new Error(t('needCriteria'));
           const brief = textOf(inputs.brief);
-          const retries = p.autoRetry ? Math.min(5, Math.max(1, Math.round(Number(p.maxRetries) || 1))) : 0;
+          const retries = redoLimit(p);
           const history = [];
           let result;
           for (let attempt = 1; ; attempt += 1) {
             progress(retries ? tf(t, 'reviewing', { n: attempt, total: retries + 1 }) : t('reviewingOne'));
-            result = await postJson('/review', {
+            try {
+              result = await slot('text', () => postJson('/review', {
               model: modelOf(node, 'vision'), video: video.url, frames: p.frames || 8, passScore: p.passScore ?? 70, criteria, brief,
               audio: p.audioCheck !== false, audioModel: p.audioCheck !== false ? (p.audioModel || defaultModel('audio')) : undefined,
-            }, signal);
+              }, signal));
+            } catch (e) {
+              if (!e.data || e.data.verdict !== 'manual') throw e;
+              result = e.data; // nobody could judge it: stop here, never redo
+            }
             history.push({ attempt, score: result.score, pass: result.pass, video: video.url });
-            if (result.pass || attempt > retries) break;
+            if (result.pass || result.verdict === 'manual' || attempt > retries) break;
             progress(tf(t, 'redoing', { n: attempt, total: retries }));
             try {
               video = await regenerate('video', p.useFeedback === false ? null : feedbackOf(result));
             } catch (e) {
+              if (isAbort(e) || signal.aborted) throw abortError();
+              if (e.pending) throw e;
               history.push({ attempt: attempt + 1, error: String(e.message || e) });
               break;
             }
           }
-          const attempts = history.filter((x) => x.score != null).length;
-          const report = reviewReport(result, attempts, retries + 1);
-          return {
-            pass: result.pass ? video : SKIP,
-            fail: result.pass ? SKIP : video,
-            report: { type: 'text', text: report },
-            score: { type: 'number', value: result.score },
-            transcript: result.audio && result.audio.transcript ? { type: 'text', text: result.audio.transcript } : SKIP,
-            __review: { type: 'meta', ...result, attempts, history },
-          };
+          const attempts = history.filter((x) => x.video).length;
+          const outputs = reviewOutputs({ ...result, attempts, total: retries + 1, history }, video);
+          return result.verdict === 'manual' ? new Hold(outputs) : outputs;
         },
 
         template({ p, inputs }) {
@@ -907,7 +1144,8 @@ window.__ModuleLoader__.load({
         return { inputs, gated };
       }
 
-      async function runOne(id, signal) {
+      /** Returns 'ok', 'fail', or 'hold' when a person has to decide first. */
+      async function runOne(id, runSignal, { adopt = false } = {}) {
         const node = find(id);
         if (!node) return 'fail';
         const { inputs, gated } = collectInputs(id);
@@ -917,21 +1155,33 @@ window.__ModuleLoader__.load({
           update(id, { status: 'skipped', outputs, error: null, statusText: '' });
           return 'ok';
         }
+        // A video node can be told to stop waiting on its own, without stopping the whole run.
+        const own = typeOf(node) === 'video' ? new AbortController() : null;
+        const signal = own ? own.signal : runSignal;
+        const forward = () => own.abort();
+        if (own) {
+          takeOver(id);
+          waits.set(id, own);
+          if (runSignal.aborted) own.abort(); else runSignal.addEventListener('abort', forward, { once: true });
+        }
         update(id, { status: 'running', error: null, statusText: '' });
         try {
           const runner = RUNNERS[typeOf(node)];
-          const outputs = await runner({
-            node, p: node.params || {}, inputs, signal,
-            progress: (statusText) => update(id, { statusText }),
-            partial: (o) => update(id, (n) => ({ outputs: { ...(n.outputs || {}), ...o } })),
+          const progress = (statusText) => update(id, { statusText });
+          const result = await runner({
+            node, p: node.params || {}, inputs, signal, progress, adopt,
+            slot: (kind, fn) => withSlot(kind, signal, () => progress(t('slotWait')), () => { progress(''); return fn(); }),
+            partial: (o) => update(id, (n) => ({ streaming: true, outputs: { ...(n.outputs || {}), ...o } })),
             regenerate: async (portId, feedback) => {
               const edge = store.get().edges.find((e) => e.to === id && e.toPort === portId);
               const src = edge && find(edge.from);
               if (!src || !['video', 'image'].includes(typeOf(src))) throw new Error(t('cannotRedo'));
               update(src.id, { feedback: feedback || null });
-              const r = await runOne(src.id, signal);
-              update(src.id, { feedback: null });
+              let r;
+              try { r = await runOne(src.id, signal); } finally { update(src.id, { feedback: null }); }
+              if (signal.aborted) throw abortError();
               const after = find(src.id);
+              if (after && after.job) throw Object.assign(new Error(t('redoPending')), { pending: true });
               if (r !== 'ok' || !after || after.status !== 'done') throw new Error((after && after.error) || t('upstreamFailed'));
               const v = after.outputs && after.outputs[edge.fromPort];
               if (!v || isSkip(v)) throw new Error(t('emptyResult'));
@@ -939,13 +1189,70 @@ window.__ModuleLoader__.load({
               return v;
             },
           });
-          update(id, { status: 'done', outputs, statusText: '', ranAt: Date.now() });
+          if (signal.aborted) throw abortError();
+          if (result instanceof Hold) {
+            update(id, { status: 'manual', outputs: result.outputs, error: null, statusText: '', ranAt: Date.now() });
+            return 'hold';
+          }
+          update(id, { status: 'done', outputs: result, error: null, statusText: '', streaming: undefined, ranAt: Date.now() });
           return 'ok';
         } catch (e) {
-          if (e && e.name === 'AbortError') { update(id, { status: 'error', error: t('interrupted'), statusText: '' }); return 'fail'; }
-          update(id, { status: 'error', error: String((e && e.message) || e || t('failed')), statusText: '' });
+          settle(id, e);
           return 'fail';
+        } finally {
+          if (own) {
+            runSignal.removeEventListener('abort', forward);
+            if (waits.get(id) === own) waits.delete(id);
+          }
         }
+      }
+
+      const reusable = (node, targetSet, fresh) => !fresh && !targetSet.has(node.id) && !modOf(node).source && typeOf(node) !== 'note' && node.status === 'done';
+
+      /** What a run could cost, or null when it can make no video. Skipped branches make it less, never more. */
+      function costOf(targets, fresh) {
+        const d = store.get();
+        const byId = new Map(d.notes.map((n) => [n.id, n]));
+        const targetSet = new Set(targets);
+        const seen = new Set();
+        const stack = [...targets];
+        const counts = {};
+        const cost = { nodes: 0, counts, videos: 0, adopt: 0, replace: 0, redos: 0 };
+        while (stack.length) {
+          const id = stack.pop();
+          const node = byId.get(id);
+          if (!node || seen.has(id)) continue;
+          seen.add(id);
+          for (const e of d.edges) if (e.to === id) stack.push(e.from);
+          if (reusable(node, targetSet, fresh)) continue;
+          const type = typeOf(node);
+          if (!MODEL_TYPES.includes(type)) continue;
+          cost.nodes += 1;
+          counts[type] = (counts[type] || 0) + 1;
+          if (type === 'video') {
+            if (!node.job) cost.videos += 1;
+            else if (!fresh && !targetSet.has(id)) cost.adopt += 1;
+            else cost.replace += 1;
+          }
+          if (type === 'review') {
+            const edge = d.edges.find((e) => e.to === id && e.toPort === 'video');
+            const src = edge && byId.get(edge.from);
+            if (src && typeOf(src) === 'video') cost.redos += redoLimit(node.params || {});
+          }
+        }
+        return cost.videos || cost.replace || cost.redos ? cost : null;
+      }
+
+      /** Start a run from the page. Anything that can make a video is confirmed first. */
+      function request(targets, fresh) {
+        if (current || confirm.get()) return;
+        const cost = costOf(targets, fresh);
+        if (cost) confirm.set({ cost, targets, fresh }); else runGraph(targets, fresh);
+      }
+      function answer(yes) {
+        const c = confirm.get();
+        confirm.set(null);
+        if (yes && c) runGraph(c.targets, c.fresh);
       }
 
       /**
@@ -972,14 +1279,15 @@ window.__ModuleLoader__.load({
             const upPromises = ups.map(plan);
             visiting.delete(id);
             const node = byId.get(id);
-            const reuse = !fresh && !targetSet.has(id) && !modOf(node).source && typeOf(node) !== 'note' && node.status === 'done';
-            if (!reuse) update(id, { status: 'queued', error: null });
+            const reuse = reusable(node, targetSet, fresh);
+            if (!reuse) { takeOver(id); update(id, { status: 'queued', error: null, statusText: '' }); }
             const promise = (async () => {
               const results = await Promise.all(upPromises);
               if (reuse) return 'ok';
               if (ac.signal.aborted) { update(id, { status: 'idle' }); return 'fail'; }
               if (results.includes('fail')) { update(id, { status: 'error', error: t('upstreamFailed') }); return 'fail'; }
-              return runOne(id, ac.signal);
+              if (results.includes('hold')) { update(id, { status: 'idle' }); return 'hold'; } // waits for the person's decision upstream
+              return runOne(id, ac.signal, { adopt: !fresh && !targetSet.has(id) });
             })();
             memo.set(id, promise);
             return promise;
@@ -999,12 +1307,14 @@ window.__ModuleLoader__.load({
         }
       }
 
-      function runAll() {
-        const ids = store.get().notes.filter((n) => typeOf(n) !== 'note' || store.get().edges.some((e) => e.from === n.id)).map((n) => n.id);
-        return runGraph(ids, true);
-      }
+      const everything = () => store.get().notes.filter((n) => typeOf(n) !== 'note' || store.get().edges.some((e) => e.from === n.id)).map((n) => n.id);
+      const runAll = () => runGraph(everything(), true);
       const runNode = (id) => runGraph([id], false);
+      const askAll = () => request(everything(), true);
+      const askNode = (id) => request([id], false);
+      /** Stop the run. Videos already asked for keep their job and can be picked up later. */
       function stop() { if (current) current.abort(); }
+      function dispose() { stop(); for (const ac of waits.values()) ac.abort(); }
 
       /** A link from `from` to `to` closes a loop when `to` already reaches `from`. */
       function wouldLoop(from, to) {
@@ -1039,15 +1349,24 @@ window.__ModuleLoader__.load({
         return true;
       }
 
-      function resetInterrupted() {
-        store.set((d) => (d.notes.some((n) => n.status === 'running' || n.status === 'queued')
-          ? { ...d, notes: d.notes.map((n) => (n.status === 'running' || n.status === 'queued' ? { ...n, status: n.outputs && Object.keys(n.outputs).length ? 'done' : 'idle', statusText: '' } : n)) }
+      /** After loading: whatever was under way is over, except videos, which are picked up again. */
+      function recover() {
+        store.set((d) => (d.notes.some((n) => n.status === 'running' || n.status === 'queued' || n.feedback)
+          ? { ...d, notes: d.notes.map((n) => {
+            const { feedback, streaming, ...rest } = n;
+            if (n.status === 'queued') return { ...rest, status: 'idle', statusText: '' };
+            if (n.status !== 'running') return feedback === undefined ? n : rest;
+            if (typeOf(n) === 'note') return { ...rest, status: 'idle', statusText: '' };
+            return { ...rest, status: 'interrupted', error: t(streaming ? 'interruptedPartial' : 'interrupted'), statusText: '' };
+          }) }
           : d));
+        for (const n of store.get().notes) if (n.job) resumeJob(n.id);
       }
 
       return {
-        update, setParams, loadModels, defaultModel, rememberModel, listFor, uploadFile, runAll, runNode, stop, connect, toast,
-        runState, resetInterrupted, isRunning: () => !!current,
+        update, setParams, loadModels, defaultModel, rememberModel, listFor, uploadFile, runAll, runNode, askAll, askNode, answer, confirm, stop, dispose, connect, toast,
+        resumeJob, stopWaiting, discardJob, resolveReview, resolveDecision, costOf,
+        runState, recover, isRunning: () => !!current,
       };
     }
 
@@ -1204,7 +1523,7 @@ window.__ModuleLoader__.load({
             h('textarea', {
               className: 'dic-area', rows: spec.rows || 3, value: p[spec.key] || '', placeholder: t('ph.' + spec.key),
               onChange: (e) => set(e.target.value),
-              onKeyDown: (e) => { e.stopPropagation(); if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); engine.runNode(node.id); } },
+              onKeyDown: (e) => { e.stopPropagation(); if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!e.repeat) engine.askNode(node.id); } },
             }));
       }
     }
@@ -1258,6 +1577,63 @@ window.__ModuleLoader__.load({
         audio.levelsError ? h('div', { className: 'dic-err' }, audio.levelsError) : null);
     }
 
+    /** Shown on a video node whose job is not finished: paid work the user must be able to reach. */
+    function JobBar({ node, engine, running, t }) {
+      const [sure, setSure] = useState(false);
+      if (node.status === 'queued') return null;
+      if (node.status === 'running') {
+        return h('div', { className: 'dic-row' }, h('button', { type: 'button', className: 'dic-ghost', onClick: () => engine.stopWaiting(node.id) }, t('stopWaiting')));
+      }
+      return h('div', { className: 'dic-callout' },
+        h('span', null, t('jobKept')),
+        h('div', { className: 'dic-row' },
+          h('button', { type: 'button', className: 'dic-primary', disabled: running, onClick: () => engine.resumeJob(node.id) }, t('resumeJob')),
+          h('button', { type: 'button', className: 'dic-ghost' + (sure ? ' dic-danger-text' : ''), disabled: running, onBlur: () => setSure(false), onClick: () => (sure ? engine.discardJob(node.id) : setSure(true)) }, t(sure ? 'discardSure' : 'discardJob'))));
+    }
+
+    /** Shown when a model's answer could not be used and a person has to decide. */
+    function ManualBar({ node, engine, running, t }) {
+      const outs = node.outputs || {};
+      const r = outs.__review;
+      const pending = outs.__pending;
+      const raw = r ? r.raw : pending && pending.raw;
+      const btn = (key, label, onClick, primary) => h('button', { key, type: 'button', className: primary ? 'dic-primary' : 'dic-ghost', disabled: running, onClick }, label);
+      return h('div', { className: 'dic-callout' },
+        h('b', null, r ? t(r.code === 'incomplete' ? 'reviewIncomplete' : 'reviewUnparseable') : t('unparseable')),
+        raw ? h('div', { className: 'dic-raw dic-scroll' }, `${t('modelSaid')}：${raw}`) : null,
+        r ? h('div', { className: 'dic-row' },
+          btn('again', t('reviewAgain'), () => engine.askNode(node.id), true),
+          btn('pass', t('markPass'), () => engine.resolveReview(node.id, true)),
+          btn('fail', t('markFail'), () => engine.resolveReview(node.id, false))) : null,
+        pending ? h('div', { className: 'dic-row' }, h('span', null, t('pickOne')),
+          pending.options.map((o, i) => btn(i, o, () => engine.resolveDecision(node.id, i)))) : null);
+    }
+
+    function ConfirmRun({ ask, engine, t }) {
+      const ref = useRef(null);
+      useEffect(() => { if (ref.current) ref.current.focus(); }, []);
+      const { cost } = ask;
+      const stop = (e) => e.stopPropagation();
+      const list = MODEL_TYPES.filter((type) => cost.counts[type]).map((type) => `${t('mod.' + type)} ${cost.counts[type]}`).join(t('listSep'));
+      const row = (key, n) => (n ? h('li', { key }, tf(t, key, { n })) : null);
+      return h('div', { className: 'dic-veil', onPointerDown: (e) => { stop(e); if (e.target === e.currentTarget) engine.answer(false); }, onDoubleClick: stop, onWheel: stop },
+        h('div', {
+          ref, className: 'dic-dialog', role: 'alertdialog', 'aria-modal': true, 'aria-label': t('confirmTitle'), tabIndex: -1,
+          onKeyDown: (e) => {
+            e.stopPropagation();
+            if (e.key === 'Escape') engine.answer(false);
+            else if (e.key === 'Enter' && e.target === e.currentTarget && !e.repeat && !e.metaKey && !e.ctrlKey) engine.answer(true);
+          },
+        },
+        h('strong', null, t('confirmTitle')),
+        h('ul', null,
+          h('li', null, tf(t, 'confirmNodes', { n: cost.nodes, list })),
+          row('confirmVideos', cost.videos), row('confirmRedos', cost.redos), row('confirmAdopt', cost.adopt), row('confirmReplace', cost.replace)),
+        h('div', { className: 'dic-row', style: { justifyContent: 'flex-end' } },
+          h('button', { type: 'button', className: 'dic-ghost', onClick: () => engine.answer(false) }, t('cancel')),
+          h('button', { type: 'button', className: 'dic-primary', onClick: () => engine.answer(true) }, t('confirmGo')))));
+    }
+
     function Outputs({ node, t }) {
       const type = typeOf(node);
       const outs = node.outputs || {};
@@ -1273,20 +1649,22 @@ window.__ModuleLoader__.load({
         const r = outs.__review;
         blocks.push(h('div', { key: 'review', className: 'dic-out' },
           h('div', { className: 'dic-row', style: { padding: '8px 8px 0' } },
-            h('span', { className: 'dic-choice', style: { margin: 0, background: r.pass ? '#16a34a' : '#dc2626' } }, r.pass ? t('reviewPass') : t('reviewFail')),
-            h('span', { className: 'dic-big', style: { padding: 0, fontSize: 18 } }, r.score),
+            h('span', { className: 'dic-choice', style: { margin: 0, background: r.verdict === 'manual' ? '#d97706' : r.pass ? '#16a34a' : '#dc2626' } }, r.verdict === 'manual' ? t('st.manual') : r.pass ? t('reviewPass') : t('reviewFail')),
+            r.byHand ? h('span', { className: 'dic-meta' }, t('decidedByHand')) : null,
+            h('span', { className: 'dic-big', style: { padding: 0, fontSize: 18 } }, r.score == null ? '–' : r.score),
             h('span', { className: 'dic-meta' }, `/ 100 · ${tf(t, 'threshold', { n: r.passScore })}`),
             r.history && r.history.length > 1 ? h('span', { className: 'dic-meta' }, ' · ' + r.history.filter((x) => x.score != null).map((x) => x.score).join(' → ')) : null),
           r.mustFailed && r.mustFailed.length ? h('div', { className: 'dic-err', style: { padding: '4px 10px 0' } }, tf(t, 'mustFailed', { items: r.mustFailed.join('、') })) : null,
+          r.unrated && r.unrated.length && r.score != null ? h('div', { className: 'dic-meta', style: { padding: '4px 10px 0' } }, tf(t, 'unratedItems', { items: r.unrated.join('、') })) : null,
           h('div', { className: 'dic-frames' }, (r.frames || []).map((f) => h('img', { key: f.url, src: f.url, title: `${f.time}s`, draggable: false, onClick: () => window.open(f.url, '_blank', 'noopener') }))),
           r.audio && r.audio.checked ? h(AudioSummary, { audio: r.audio, t }) : null,
-          h('ul', { className: 'dic-criteria' }, (r.criteria || []).map((c, i) => h('li', { key: i, className: c.score >= 6 ? 'dic-ok' : 'dic-bad' },
-            h('span', { className: 'dic-crit-score' }, c.score),
+          h('ul', { className: 'dic-criteria' }, (r.criteria || []).map((c, i) => h('li', { key: i, className: c.score == null ? 'dic-unrated' : c.score >= 6 ? 'dic-ok' : 'dic-bad' },
+            h('span', { className: 'dic-crit-score', title: c.score == null ? t('notRated') : undefined }, c.score == null ? '?' : c.score),
             h('span', null, h('b', null, (c.must ? '! ' : '') + c.text), c.comment ? h('span', { className: 'dic-meta' }, ' — ' + c.comment) : null)))),
           r.summary ? h('div', { className: 'dic-out-text' }, r.summary) : null,
           !r.pass && r.suggestions ? h('div', { className: 'dic-out-text' }, h('b', null, t('suggestions') + '：'), r.suggestions) : null,
           (r.history || []).filter((x) => x.error).map((x, i) => h('div', { key: 'e' + i, className: 'dic-err', style: { padding: '0 10px 8px' } }, x.error))));
-        const v = outs.pass && !isSkip(outs.pass) ? outs.pass : outs.fail;
+        const v = outs.pass && !isSkip(outs.pass) ? outs.pass : isSkip(outs.fail) && r.video ? r.video : outs.fail;
         if (v && !isSkip(v)) blocks.push(h(ValueView, { key: 'video', value: v, t }));
       } else if (choice && type === 'condition') {
         blocks.push(h('div', { key: 'choice', className: 'dic-out' },
@@ -1341,7 +1719,7 @@ window.__ModuleLoader__.load({
         h(StatusPill, { node, t }),
         h('button', {
           type: 'button', className: 'dic-icon-btn', title: t('runNode'), 'aria-label': t('runNode'), disabled: running,
-          onClick: () => engine.runNode(node.id),
+          onClick: () => engine.askNode(node.id),
         }, ICONS.play(13))),
       rows ? h('div', { className: 'dic-ports', style: { height: rows * ROW + PORT_PAD * 2 } },
         ins.map((port, i) => h('div', { key: 'i' + port.id, className: 'dic-port dic-pin', style: { top: PORT_PAD + i * ROW } },
@@ -1353,6 +1731,8 @@ window.__ModuleLoader__.load({
       h('div', { className: 'dic-body dic-scroll' },
         (mod.params || []).map((spec) => h(ParamField, { key: spec.key, spec, node, models, engine, t })),
         node.error ? h('div', { className: 'dic-err' }, node.error) : null,
+        node.job ? h(JobBar, { node, engine, running, t }) : null,
+        st === 'manual' ? h(ManualBar, { node, engine, running, t }) : null,
         h(Outputs, { node, t })),
       h('div', { className: 'dic-resize', title: t('resize'), onPointerDown: (e) => props.onPointerDownResize(e, node) }));
     }
@@ -1410,6 +1790,7 @@ window.__ModuleLoader__.load({
       const models = useSyncExternalStore(modelStore.subscribe, () => modelStore.get());
       const toast = useSyncExternalStore(toastStore.subscribe, () => toastStore.get());
       const runState = useSyncExternalStore(engine.runState.subscribe, () => engine.runState.get());
+      const ask = useSyncExternalStore(engine.confirm.subscribe, () => engine.confirm.get());
       const setDoc = store.set.bind(store);
       const [selected, setSelected] = useState(null);
       const [editing, setEditing] = useState(null);
@@ -1727,7 +2108,7 @@ window.__ModuleLoader__.load({
       h('div', { className: 'dic-toolbar', onPointerDown: stopBubble, onDoubleClick: stopBubble },
         running
           ? h('button', { type: 'button', className: 'dic-btn dic-run dic-stopping', onClick: engine.stop }, ICONS.stop(13), t('stopAll'))
-          : h('button', { type: 'button', className: 'dic-btn dic-run', onClick: () => engine.runAll() }, ICONS.play(13), t('runAll')),
+          : h('button', { type: 'button', className: 'dic-btn dic-run', onClick: () => engine.askAll() }, ICONS.play(13), t('runAll')),
         h('button', { type: 'button', className: 'dic-btn', 'aria-haspopup': 'menu', onClick: () => setMenu(menu && menu.wx == null ? null : { sx: 12, sy: 56 }) }, ICONS.plus(15), t('addModule')),
         h('span', { className: 'dic-sep' }),
         h('button', { type: 'button', className: 'dic-btn', onClick: () => zoomBy(1 / 1.2), title: t('zoomOut'), 'aria-label': t('zoomOut') }, ICONS.minus(15)),
@@ -1735,7 +2116,8 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', className: 'dic-btn', onClick: () => zoomBy(1.2), title: t('zoomIn'), 'aria-label': t('zoomIn') }, ICONS.plus(15)),
         h('button', { type: 'button', className: 'dic-btn', onClick: fit, title: t('fit'), 'aria-label': t('fit') }, ICONS.fit(15))),
       toast && toast.msg ? h('div', { className: 'dic-toast', role: 'status' }, toast.msg) : null,
-      h('div', { className: 'dic-hint' }, t('hint')));
+      h('div', { className: 'dic-hint' }, t('hint')),
+      ask ? h(ConfirmRun, { ask, engine, t }) : null);
     }
 
     // ------------------------------------------------------------ boards
@@ -1751,9 +2133,12 @@ window.__ModuleLoader__.load({
     }
     function removeKey(key) { try { window.localStorage.removeItem(key); } catch (_) { /* ignore */ } }
 
-    async function boardApi(path, body) {
-      const res = await fetch(API + path, body === undefined ? undefined : {
-        method: 'POST', headers: { 'content-type': 'application/json', 'x-infinite-canvas': '1' }, body: JSON.stringify(body),
+    async function boardApi(path, body, { text, leaving } = {}) {
+      const payload = text === undefined ? (body === undefined ? undefined : JSON.stringify(body)) : text;
+      const res = await fetch(API + path, payload === undefined ? undefined : {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-infinite-canvas': '1' }, body: payload,
+        // Lets the last save outlive the page; browsers refuse this for bodies over 64 KB.
+        keepalive: !!leaving && new Blob([payload]).size < 60000,
       });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || String(res.status));
@@ -1845,19 +2230,27 @@ window.__ModuleLoader__.load({
         const state = createStore(() => ({ status: 'loading' }));
         const store = createStore(emptyDoc);
         const toastStore = createStore(() => ({ msg: null }));
-        const engine = createEngine(store, modelStore, toastStore, t);
+        const engine = createEngine(store, modelStore, toastStore, t, { persist: () => flush() });
         let timer = null;
         let lastSaved = null;
         let loaded = false;
-        const flush = async () => {
+        let saving = Promise.resolve();
+        const saveNow = async (leaving) => {
           clearTimeout(timer);
           if (!loaded) return;
-          const doc = store.get();
-          const text = JSON.stringify(doc);
+          const text = JSON.stringify(store.get());
           if (text === lastSaved) return;
           lastSaved = text;
-          try { setMeta((await boardApi(`/boards/${id}`, { doc })).meta); } catch (e) { toastStore.set({ msg: tf(t, 'saveFailed', { msg: e.message }) }); lastSaved = null; }
+          try { setMeta((await boardApi(`/boards/${id}`, undefined, { text: `{"doc":${text}}`, leaving })).meta); } catch (e) {
+            if (lastSaved === text) lastSaved = null;
+            if (!loaded) return;
+            toastStore.set({ msg: tf(t, 'saveFailed', { msg: e.message }) });
+            clearTimeout(timer);
+            timer = setTimeout(flush, 5000);
+          }
         };
+        /** Saves go out one after another, so an older copy can never land on top of a newer one. */
+        const flush = () => { clearTimeout(timer); saving = saving.then(() => saveNow(false)); return saving; };
         const offSave = store.subscribe(() => { if (loaded) { clearTimeout(timer); timer = setTimeout(flush, 600); } });
         const offRun = engine.runState.subscribe(() => {
           const r = engine.runState.get().running;
@@ -1869,11 +2262,17 @@ window.__ModuleLoader__.load({
             store.set(doc);
             lastSaved = JSON.stringify(doc);
             loaded = true;
-            engine.resetInterrupted();
+            engine.recover();
             state.set({ status: 'ready' });
           })
           .catch((e) => state.set({ status: 'error', error: String(e.message || e) }));
-        const inst = { state, store, toastStore, engine, flush, dispose() { offSave(); offRun(); engine.stop(); return flush(); } };
+        const inst = {
+          state, store, toastStore, engine, flush,
+          // Saved as it stands, before stopping: a run cut short here is recovered when the canvas is next opened.
+          dispose() { offSave(); offRun(); const saved = saveNow(true); engine.dispose(); return saved; },
+          /** Forget a deleted canvas: nothing it still does may save it again. */
+          async drop() { offSave(); offRun(); loaded = false; clearTimeout(timer); engine.dispose(); await saving; },
+        };
         instances.set(id, inst);
         return inst;
       }
@@ -1927,14 +2326,14 @@ window.__ModuleLoader__.load({
         },
         async duplicate(id) {
           const copy = JSON.parse(JSON.stringify(await docOf(id)));
-          copy.notes = copy.notes.map((n) => (n.status === 'running' || n.status === 'queued' ? { ...n, status: 'idle' } : n));
           const from = library.get().boards.find((b) => b.id === id);
-          return create(copy, `${from ? from.name : t('boardName')} ${t('copySuffix')}`);
+          return create(withoutRuns(copy), `${from ? from.name : t('boardName')} ${t('copySuffix')}`);
         },
         async remove(id) {
           const inst = instances.get(id);
-          if (inst) { inst.engine.stop(); instances.delete(id); }
+          instances.delete(id); // before the tab closes, so closing does not save it
           close(id);
+          if (inst) await inst.drop();
           running.set((m) => { if (!(id in m)) return m; const n = { ...m }; delete n[id]; return n; });
           library.set((l) => ({ ...l, boards: l.boards.filter((b) => b.id !== id) }));
           await boardApi(`/boards/${id}/delete`, {});
@@ -1942,7 +2341,7 @@ window.__ModuleLoader__.load({
         async exportBoard(id) {
           const meta = library.get().boards.find((b) => b.id === id);
           const name = (meta && meta.name) || t('boardName');
-          const blob = new Blob([JSON.stringify({ kind: 'dsh-infinite-canvas', name, doc: await docOf(id) }, null, 2)], { type: 'application/json' });
+          const blob = new Blob([JSON.stringify({ kind: 'dsh-infinite-canvas', name, doc: withoutRuns(await docOf(id)) }, null, 2)], { type: 'application/json' });
           const a = document.createElement('a');
           a.href = URL.createObjectURL(blob);
           a.download = `${name.replace(/[\\/:*?"<>|]+/g, '_')}.canvas.json`;
@@ -1953,7 +2352,7 @@ window.__ModuleLoader__.load({
           const j = JSON.parse(await file.text());
           const doc = normalizeDoc(j.doc || j);
           if (!doc) throw new Error(t('importInvalid'));
-          return create(doc, j.name || file.name.replace(/\.canvas\.json$|\.json$/i, ''));
+          return create(withoutRuns(doc), j.name || file.name.replace(/\.canvas\.json$|\.json$/i, ''));
         },
         reveal: () => boardApi('/boards/reveal', {}),
         disposeAll() { for (const inst of instances.values()) inst.dispose(); instances.clear(); },
@@ -2128,7 +2527,7 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------ plugin
 
     if (typeof window !== 'undefined' && window.__IC_TEST__) {
-      window.__IC_TEST__ = { createEngine, createStore, createBoards, migrate, MODULES, outputsOf, inputsOf, compatible };
+      window.__IC_TEST__ = { createEngine, createStore, createBoards, migrate, MODULES, outputsOf, inputsOf, compatible, setLimits, withoutRuns, POLL };
     }
 
     return {

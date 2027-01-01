@@ -6,9 +6,14 @@
  * rerank, upload). Model calls go to an OpenAI-compatible gateway (Magpie by
  * default); generated and uploaded media are stored on disk and served back
  * from /api/infinite-canvas/media/<name>.
+ *
+ * Two rules protect the user's money:
+ * - a model reply that cannot be parsed is an error, never a score or a choice;
+ * - a video job is written to a ledger on disk before the gateway is asked for
+ *   it, so a page that reloads half-way can always find its job again.
  */
 import { promises as fsp, createReadStream, createWriteStream } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
@@ -97,21 +102,95 @@ function messageText(message) {
   return ''
 }
 
-function parseChoice(text, options) {
-  const cleaned = String(text || '').replace(/```(?:json)?/gi, '').trim()
-  const match = cleaned.match(/\{[\s\S]*\}/)
-  if (match) {
-    try {
-      const j = JSON.parse(match[0])
-      let index = Number.isInteger(j.index) ? j.index : Number.parseInt(j.index, 10)
-      if (!(index >= 0 && index < options.length) && typeof j.choice === 'string') index = options.findIndex((o) => o === j.choice.trim())
-      if (index >= 0 && index < options.length) return { index, reason: String(j.reason || '') }
-    } catch { /* fall back to text search */ }
+/** Every top-level JSON object in a model reply, in order; prose, code fences and thinking blocks are skipped. */
+export function jsonObjects(text) {
+  const s = String(text || '').replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '')
+  const found = []
+  for (let i = s.indexOf('{'); i >= 0; i = s.indexOf('{', i)) {
+    let depth = 0
+    let quoted = false
+    let end = -1
+    for (let k = i; k < s.length; k += 1) {
+      const ch = s[k]
+      if (quoted) {
+        if (ch === '\\') k += 1
+        else if (ch === '"') quoted = false
+      } else if (ch === '"') quoted = true
+      else if (ch === '{') depth += 1
+      else if (ch === '}') { depth -= 1; if (!depth) { end = k; break } }
+    }
+    let value
+    if (end > 0) { try { value = JSON.parse(s.slice(i, end + 1)) } catch { /* not JSON; look further in */ } }
+    if (value && typeof value === 'object') { found.push(value); i = end + 1 } else i += 1
   }
-  const lower = cleaned.toLowerCase()
-  const index = options.findIndex((o) => lower.includes(o.toLowerCase()))
-  return { index: index >= 0 ? index : 0, reason: cleaned.slice(0, 500), fallback: index < 0 }
+  return found
 }
+
+const wholeNumber = (v) => (Number.isInteger(v) ? v : typeof v === 'string' && /^\s*\d+\s*$/.test(v) ? Number(v) : -1)
+
+/** The option a routing reply names: a valid number or the exact option text. Anything else is null, never a guess. */
+export function parseChoice(text, options) {
+  const exact = (v) => (typeof v === 'string' ? options.indexOf(v.trim()) : -1)
+  const inRange = (i) => (i >= 0 && i < options.length ? i : -1)
+  const valid = jsonObjects(text).map((j) => {
+    const byNumber = inRange(wholeNumber(j.index))
+    const named = new Set([byNumber >= 0 ? byNumber : exact(j.index), ...[j.choice, j.option, j.label, j.answer].map(exact)].filter((i) => i >= 0))
+    return named.size === 1 ? { index: [...named][0], reason: String(j.reason || '') } : null // none, or two that disagree
+  }).filter(Boolean)
+  if (valid.length) return valid[valid.length - 1]
+  const bare = String(text || '').trim()
+  const named = exact(bare)
+  const byNumber = inRange(wholeNumber(bare))
+  if (named >= 0 && byNumber >= 0 && named !== byNumber) return null
+  const index = named >= 0 ? named : byNumber
+  return index >= 0 ? { index, reason: '' } : null
+}
+
+/** A 0-10 score, or null when the reply does not contain a usable one. */
+export function parseScore(v) {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\s*\d+(\.\d+)?\s*(\/\s*10\s*)?$/.test(v) ? Number.parseFloat(v) : NaN
+  return Number.isFinite(n) && n >= 0 && n <= 10 ? n : null
+}
+
+/** Match a review reply to `count` criteria. Returns null when nothing in it can be used as a score. */
+export function parseReview(text, count) {
+  for (const reply of jsonObjects(text).reverse()) {
+    if (!Array.isArray(reply.criteria)) continue
+    const rows = reply.criteria.filter((c) => c && typeof c === 'object')
+    let numbers = rows.map((c) => wholeNumber(c.index))
+    if (rows.every((c) => c.index === undefined)) {
+      // Without numbers, position is only trustworthy when nothing is missing.
+      if (rows.length !== count) continue
+      numbers = rows.map((_, i) => i)
+    } else if (!numbers.includes(0) && Math.max(...numbers) === count && Math.min(...numbers) >= 1) {
+      numbers = numbers.map((n) => n - 1) // counted from one
+    }
+    const scores = Array.from({ length: count }, (_, i) => {
+      const mine = rows.filter((_, k) => numbers[k] === i)
+      const values = new Set(mine.map((c) => parseScore(c.score)))
+      const score = values.size === 1 ? [...values][0] : null // missing, or scored twice with different results
+      return { score, comment: String((mine[0] && mine[0].comment) || '') }
+    })
+    if (scores.every((x) => x.score === null)) continue
+    return { scores, summary: String(reply.summary || ''), suggestions: String(reply.suggestions || '') }
+  }
+  return null
+}
+
+/** Weighted total of the rated criteria. A must-pass item nobody rated needs a person, so it is never a pass or a fail. */
+export function judge(criteria, scores, passScore) {
+  const rated = criteria.map((c, i) => ({ ...c, score: scores ? scores[i].score : null, comment: scores ? scores[i].comment : '' }))
+  const counted = rated.filter((c) => c.score !== null)
+  const weight = counted.reduce((sum, c) => sum + c.weight, 0)
+  const score = weight ? Math.round(counted.reduce((sum, c) => sum + c.score * c.weight, 0) / (weight * 10) * 100) : null
+  const mustFailed = counted.filter((c) => c.must && c.score < 6).map((c) => c.text)
+  const unrated = rated.filter((c) => c.score === null).map((c) => c.text)
+  const manual = score === null || rated.some((c) => c.must && c.score === null)
+  const verdict = manual ? 'manual' : score >= passScore && !mustFailed.length ? 'pass' : 'fail'
+  return { verdict, pass: verdict === 'pass', score, mustFailed, unrated, criteria: rated }
+}
+
+const DEFAULT_LIMITS = { text: 4, image: 2, video: 1 }
 
 export function apply(ctx, config = {}) {
   const base = String(config.baseURL || 'http://127.0.0.1:3425').replace(/\/+$/, '')
@@ -119,6 +198,13 @@ export function apply(ctx, config = {}) {
   const mediaDir = config.mediaDir || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'infinite-canvas', 'media')
   const ffmpeg = config.ffmpeg || 'ffmpeg'
   const downloads = new Map()
+  const creating = new Map()
+  const dataDir = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'infinite-canvas')
+  const jobsDir = config.jobsDir || join(dataDir, 'jobs')
+  const limits = Object.fromEntries(Object.entries(DEFAULT_LIMITS).map(([kind, n]) => {
+    const wanted = Math.round(Number(config.limits && config.limits[kind]))
+    return [kind, wanted >= 1 ? Math.min(16, wanted) : n]
+  }))
   let modelCache
   let voiceCache
 
@@ -245,7 +331,32 @@ export function apply(ctx, config = {}) {
     res.end()
   }
 
-  async function decide(res, body) {
+  /**
+   * Ask for JSON and read it with `parse`. One reply that cannot be read is
+   * answered with a request to repeat it properly; after that the caller gets
+   * `value: null` and the model's own words.
+   */
+  async function askJson(model, messages, parse, signal) {
+    const ask = async (msgs) => {
+      const json = await (await postJson('/v1/chat/completions', { model, messages: msgs }, signal)).json()
+      return messageText(json.choices && json.choices[0] && json.choices[0].message)
+    }
+    const first = await ask(messages)
+    const value = parse(first)
+    if (value) return { value, raw: first }
+    let second = ''
+    try {
+      second = await ask([...messages,
+        { role: 'assistant', content: first || '(empty reply)' },
+        { role: 'user', content: 'That reply could not be read by the workflow. Answer again with only the JSON object described above: no prose, no code fence.' },
+      ])
+    } catch (error) {
+      if (signal && signal.aborted) throw error
+    }
+    return { value: parse(second), raw: String(second || first).slice(0, 2000) }
+  }
+
+  async function decide(res, body, signal) {
     const options = (Array.isArray(body.options) ? body.options : []).map((o) => String(o).trim()).filter(Boolean)
     if (!body.model || options.length < 2) return sendJson(res, 400, { error: 'model and at least two options are required' })
     const system = [
@@ -261,18 +372,14 @@ export function apply(ctx, config = {}) {
       'Input:',
       String(body.input || '(empty)').slice(0, 20000),
     ].join('\n')
-    const up = await postJson('/v1/chat/completions', {
-      model: body.model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-    })
-    const json = await up.json()
-    const text = messageText(json.choices && json.choices[0] && json.choices[0].message)
-    const choice = parseChoice(text, options)
-    sendJson(res, 200, { index: choice.index, label: options[choice.index], reason: choice.reason, raw: choice.fallback ? text : undefined })
+    const { value, raw } = await askJson(body.model, [{ role: 'system', content: system }, { role: 'user', content: user }], (text) => parseChoice(text, options), signal)
+    if (!value) return sendJson(res, 422, { error: 'The model did not choose one of the options', code: 'unparseable', raw })
+    sendJson(res, 200, { index: value.index, label: options[value.index], reason: value.reason })
   }
 
   // ------------------------------------------------------------ images and video
 
-  async function saveImageItems(items) {
+  async function saveImageItems(items, signal) {
     const images = []
     for (const item of items) {
       let buf
@@ -283,7 +390,7 @@ export function apply(ctx, config = {}) {
         const m = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(item.url)
         if (m) { type = m[1]; buf = Buffer.from(decodeURIComponent(m[3]), m[2] ? 'base64' : 'utf8') }
       } else if (typeof item.url === 'string') {
-        const r = await fetch(item.url)
+        const r = await fetch(item.url, { signal })
         if (!r.ok) throw await upstreamError(r)
         type = r.headers.get('content-type') || undefined
         buf = Buffer.from(await r.arrayBuffer())
@@ -293,7 +400,7 @@ export function apply(ctx, config = {}) {
     return images
   }
 
-  async function generateImage(res, body) {
+  async function generateImage(res, body, signal) {
     if (!body.model || !body.prompt) return sendJson(res, 400, { error: 'model and prompt are required' })
     const n = Math.min(4, Math.max(1, Number(body.n) || 1))
     const refs = Array.isArray(body.images) ? body.images.slice(0, 8) : []
@@ -308,20 +415,20 @@ export function apply(ctx, config = {}) {
         const { buf, mime, ext } = await readMedia(url)
         form.append(refs.length > 1 ? 'image[]' : 'image', new Blob([buf], { type: mime }), `ref.${ext}`)
       }
-      up = await upstream('/v1/images/edits', { method: 'POST', body: form })
+      up = await upstream('/v1/images/edits', { method: 'POST', body: form, signal })
     } else {
       const payload = { model: body.model, prompt: String(body.prompt), n }
       if (body.size && body.size !== 'auto') payload.size = String(body.size)
-      up = await postJson('/v1/images/generations', payload)
+      up = await postJson('/v1/images/generations', payload, signal)
     }
     const json = await up.json()
-    const images = await saveImageItems(Array.isArray(json.data) ? json.data : [])
+    const images = await saveImageItems(Array.isArray(json.data) ? json.data : [], signal)
     if (!images.length) return sendJson(res, 502, { error: 'The model returned no image' })
     sendJson(res, 200, { images })
   }
 
-  async function createVideo(res, body) {
-    if (!body.model || !body.prompt) return sendJson(res, 400, { error: 'model and prompt are required' })
+  /** Ask the gateway for a video. Deliberately not tied to the page: once sent, the job exists and may be billed. */
+  async function requestVideo(body) {
     let up
     if (body.image) {
       const form = new FormData()
@@ -339,7 +446,56 @@ export function apply(ctx, config = {}) {
       up = await postJson('/v1/videos', payload)
     }
     const json = await up.json()
-    sendJson(res, 200, { id: json.id, status: json.status || 'queued', progress: json.progress || 0 })
+    if (!json.id) throw Object.assign(new Error('The gateway accepted the video but returned no job id'), { status: 502 })
+    return { id: String(json.id), status: json.status || 'queued', progress: json.progress || 0 }
+  }
+
+  const validRequest = (rid) => typeof rid === 'string' && /^[\w-]{8,64}$/.test(rid)
+  const ledgerFile = (rid) => join(jobsDir, `${rid}.json`)
+  const readLedger = async (rid) => { try { return JSON.parse(await fsp.readFile(ledgerFile(rid), 'utf8')) } catch { return null } }
+  const writeLedger = (rid, entry) => writeAtomic(ledgerFile(rid), JSON.stringify({ rid, at: Date.now(), ...entry }))
+
+  /**
+   * The page names each video with its own request id and saves that id before
+   * sending. The ledger maps it to the gateway's job id, so the same request
+   * never creates two videos and a reload between the two steps loses nothing.
+   */
+  async function createVideo(res, body) {
+    if (!body.model || !body.prompt) return sendJson(res, 400, { error: 'model and prompt are required' })
+    const rid = body.requestId
+    if (rid === undefined) return sendJson(res, 200, await requestVideo(body))
+    if (!validRequest(rid)) return sendJson(res, 400, { error: 'bad request id' })
+    if (!creating.has(rid)) {
+      creating.set(rid, (async () => {
+        const known = await readLedger(rid)
+        if (known && known.id) return { id: known.id, status: 'queued', progress: 0 }
+        if (known) throw Object.assign(new Error('This video request was interrupted while it was being created'), { status: 409, code: 'uncertain' })
+        await writeLedger(rid, { state: 'creating', model: body.model })
+        let job
+        try { job = await requestVideo(body) } catch (error) {
+          // An answer from the gateway, or no connection at all, means there is no job. Anything else may have been billed.
+          const code = error && error.cause && error.cause.code
+          if (!(error && error.status) && !['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(code) && !(error && error.code)) {
+            throw Object.assign(new Error(`Lost the gateway while it was creating this video: ${error.message}`), { status: 409, code: 'uncertain' })
+          }
+          await fsp.rm(ledgerFile(rid), { force: true }).catch(() => {})
+          throw error
+        }
+        await writeLedger(rid, { state: 'created', model: body.model, id: job.id })
+        return job
+      })().finally(() => creating.delete(rid)))
+    }
+    sendJson(res, 200, await creating.get(rid))
+  }
+
+  /** Which gateway job a request id became; waits when it is still being created. */
+  async function findVideo(res, rid) {
+    if (!validRequest(rid)) return sendJson(res, 400, { error: 'bad request id' })
+    if (creating.has(rid)) return sendJson(res, 200, await creating.get(rid))
+    const known = await readLedger(rid)
+    if (known && known.id) return sendJson(res, 200, { id: known.id })
+    if (known) return sendJson(res, 409, { error: 'This video request was interrupted while it was being created', code: 'uncertain' })
+    sendJson(res, 404, { error: 'This video request never reached the gateway', code: 'unknown-request' })
   }
 
   async function downloadVideo(id) {
@@ -362,7 +518,7 @@ export function apply(ctx, config = {}) {
   async function videoStatus(res, id) {
     let json
     try {
-      json = await (await upstream(`/v1/videos/${encodeURIComponent(id)}`)).json()
+      json = await (await upstream(`/v1/videos/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(20_000) })).json()
     } catch (error) {
       return sendJson(res, /isn't the id|not.?found/i.test(String(error.message)) ? 404 : 502, { error: String(error.message || error) })
     }
@@ -377,7 +533,7 @@ export function apply(ctx, config = {}) {
 
   // ------------------------------------------------------------ audio
 
-  async function speech(res, body) {
+  async function speech(res, body, signal) {
     const input = String(body.input || '').trim()
     if (!input) return sendJson(res, 400, { error: 'input text is required' })
     const model = String(body.model || 'local:say')
@@ -391,8 +547,8 @@ export function apply(ctx, config = {}) {
       if (rate > 0) args.push('-r', String(Math.round(rate)))
       args.push('--', input.slice(0, 20000))
       try {
-        await run('say', args)
-        await run('afconvert', ['-f', 'm4af', '-d', 'aac', tmp, join(mediaDir, name)])
+        await run('say', args, signal)
+        await run('afconvert', ['-f', 'm4af', '-d', 'aac', tmp, join(mediaDir, name)], signal)
       } finally {
         fsp.rm(tmp, { force: true }).catch(() => {})
       }
@@ -400,32 +556,32 @@ export function apply(ctx, config = {}) {
     }
     const payload = { model, input, voice: String(body.voice || 'alloy'), response_format: 'mp3' }
     if (body.instructions) payload.instructions = String(body.instructions)
-    const up = await postJson('/v1/audio/speech', payload)
+    const up = await postJson('/v1/audio/speech', payload, signal)
     const buf = Buffer.from(await up.arrayBuffer())
     sendJson(res, 200, { url: await saveMedia(buf, sniffExt(buf, up.headers.get('content-type')) === 'bin' ? 'mp3' : sniffExt(buf, up.headers.get('content-type'))) })
   }
 
   /** Normalise any input audio to 16 kHz mono WAV, which every speech model accepts. */
-  async function toWav(file) {
+  async function toWav(file, signal) {
     const out = join(tmpdir(), `ic-stt-${randomUUID()}.wav`)
     try {
-      await run(ffmpeg, ['-y', '-loglevel', 'error', '-i', file, '-vn', '-ac', '1', '-ar', '16000', out])
+      await run(ffmpeg, ['-y', '-loglevel', 'error', '-i', file, '-vn', '-ac', '1', '-ar', '16000', out], signal)
     } catch {
-      await run('afconvert', ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', file, out])
+      await run('afconvert', ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', file, out], signal)
     }
     try { return await fsp.readFile(out) } finally { fsp.rm(out, { force: true }).catch(() => {}) }
   }
 
   /** Transcribe the audio of any media file (audio or video) with an ASR endpoint or an audio-capable chat model. */
-  async function transcribeFile(model, file, { mode, instruction, language } = {}) {
-    const wav = await toWav(file)
+  async function transcribeFile(model, file, { mode, instruction, language } = {}, signal) {
+    const wav = await toWav(file, signal)
     if (mode === 'asr') {
       const form = new FormData()
       form.set('model', model)
       form.set('file', new Blob([wav], { type: 'audio/wav' }), 'audio.wav')
       if (language) form.set('language', String(language))
       if (instruction) form.set('prompt', String(instruction))
-      const up = await upstream('/v1/audio/transcriptions', { method: 'POST', body: form })
+      const up = await upstream('/v1/audio/transcriptions', { method: 'POST', body: form, signal })
       const raw = await up.text()
       let text = raw
       try { text = JSON.parse(raw).text ?? raw } catch { /* plain text response */ }
@@ -437,7 +593,7 @@ export function apply(ctx, config = {}) {
         { type: 'text', text: String(instruction || 'Transcribe this audio verbatim. Output only the transcript.') },
         { type: 'input_audio', input_audio: { data, format: 'wav' } },
       ] }],
-    })
+    }, signal)
     const b64 = wav.toString('base64')
     let up
     try {
@@ -450,15 +606,15 @@ export function apply(ctx, config = {}) {
     return messageText(json.choices && json.choices[0] && json.choices[0].message).trim()
   }
 
-  async function transcribe(res, body) {
+  async function transcribe(res, body, signal) {
     if (!body.model || !body.audio) return sendJson(res, 400, { error: 'model and audio are required' })
     const { file } = await readMedia(body.audio)
-    sendJson(res, 200, { text: await transcribeFile(body.model, file, body) })
+    sendJson(res, 200, { text: await transcribeFile(body.model, file, body, signal) })
   }
 
   /** Loudness and silence of a media file's audio, measured by ffmpeg in one pass. */
-  async function analyzeAudio(file, duration) {
-    const { stderr } = await runCapture(ffmpeg, ['-hide_banner', '-nostats', '-i', file, '-vn', '-af', 'silencedetect=noise=-45dB:d=0.5,volumedetect', '-f', 'null', '-'])
+  async function analyzeAudio(file, duration, signal) {
+    const { stderr } = await runCapture(ffmpeg, ['-hide_banner', '-nostats', '-i', file, '-vn', '-af', 'silencedetect=noise=-45dB:d=0.5,volumedetect', '-f', 'null', '-'], signal)
     const num = (re) => { const m = re.exec(stderr); return m ? Number(m[1]) : null }
     const silences = []
     const re = /silence_start: (-?[\d.]+)[\s\S]*?(?:silence_end: ([\d.]+)|$)/g
@@ -481,12 +637,12 @@ export function apply(ctx, config = {}) {
 
   // ------------------------------------------------------------ embeddings and rerank
 
-  async function embed(res, body) {
+  async function embed(res, body, signal) {
     const inputs = (Array.isArray(body.inputs) ? body.inputs : []).map((s) => String(s || ''))
     if (!body.model || !inputs.length || inputs.some((s) => !s.trim())) return sendJson(res, 400, { error: 'model and non-empty inputs are required' })
     // Some gateways answer a batch with a single vector, so embed one text per request.
     const vectors = await Promise.all(inputs.slice(0, 16).map(async (input) => {
-      const json = await (await postJson('/v1/embeddings', { model: body.model, input })).json()
+      const json = await (await postJson('/v1/embeddings', { model: body.model, input }, signal)).json()
       const v = json.data && json.data[0] && json.data[0].embedding
       if (!Array.isArray(v)) throw Object.assign(new Error('The model returned no embedding'), { status: 502 })
       return v
@@ -494,7 +650,7 @@ export function apply(ctx, config = {}) {
     sendJson(res, 200, { vectors, dims: vectors[0].length })
   }
 
-  async function rerank(res, body) {
+  async function rerank(res, body, signal) {
     const documents = (Array.isArray(body.documents) ? body.documents : []).map((d) => String(d)).filter((d) => d.trim()).slice(0, 200)
     if (!body.model || !body.query || !documents.length) return sendJson(res, 400, { error: 'model, query and documents are required' })
     const topN = Math.min(documents.length, Math.max(1, Number(body.topN) || documents.length))
@@ -502,7 +658,7 @@ export function apply(ctx, config = {}) {
     // Send both the Jina/Cohere shape and the DashScope shape; gateways read whichever they speak.
     const json = await (await postJson('/v1/rerank', {
       model: body.model, query, documents, top_n: topN, input: { query, documents }, parameters: { top_n: topN },
-    })).json()
+    }, signal)).json()
     const raw = json.results || (json.output && json.output.results) || json.data || []
     const results = raw.map((r) => ({ index: r.index, score: r.relevance_score ?? r.score ?? 0, text: documents[r.index] }))
       .filter((r) => r.text !== undefined)
@@ -566,8 +722,8 @@ export function apply(ctx, config = {}) {
 
   const ffprobe = config.ffprobe || 'ffprobe'
 
-  async function probeVideo(file) {
-    const out = await run(ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file])
+  async function probeVideo(file, signal) {
+    const out = await run(ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], signal)
     const j = JSON.parse(String(out))
     const v = (j.streams || []).find((s) => s.codec_type === 'video') || {}
     const fps = (() => { const [a, b] = String(v.avg_frame_rate || '0/1').split('/').map(Number); return b ? a / b : 0 })()
@@ -580,19 +736,19 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  async function extractFrames(file, duration, count) {
+  async function extractFrames(file, duration, count, signal) {
     await fsp.mkdir(mediaDir, { recursive: true })
     const times = Array.from({ length: count }, (_, i) => Math.max(0, duration * (i + 0.5) / count))
     const frames = []
     for (const time of times) {
       const name = newName('jpg')
-      await run(ffmpeg, ['-y', '-loglevel', 'error', '-ss', time.toFixed(3), '-i', file, '-frames:v', '1', '-vf', 'scale=768:-2', '-q:v', '4', join(mediaDir, name)])
+      await run(ffmpeg, ['-y', '-loglevel', 'error', '-ss', time.toFixed(3), '-i', file, '-frames:v', '1', '-vf', 'scale=768:-2', '-q:v', '4', join(mediaDir, name)], signal)
       frames.push({ time: Math.round(time * 100) / 100, url: mediaUrl(name), file: join(mediaDir, name) })
     }
     return frames
   }
 
-  async function review(res, body) {
+  async function review(res, body, signal) {
     const criteria = (Array.isArray(body.criteria) ? body.criteria : [])
       .map((c) => ({ text: String(c.text || '').trim(), weight: Math.max(0.1, Number(c.weight) || 1), must: !!c.must }))
       .filter((c) => c.text)
@@ -601,15 +757,15 @@ export function apply(ctx, config = {}) {
     const count = Math.min(24, Math.max(1, Math.round(Number(body.frames) || 8)))
     const passScore = Math.min(100, Math.max(0, Number(body.passScore ?? 70)))
     const { file } = await readMedia(body.video)
-    const meta = await probeVideo(file)
+    const meta = await probeVideo(file, signal)
     if (!meta.duration) throw Object.assign(new Error('Could not read the video duration'), { status: 422 })
-    const frames = await extractFrames(file, meta.duration, count)
+    const frames = await extractFrames(file, meta.duration, count, signal)
     let audio = { checked: false, hasAudio: meta.hasAudio }
     if (body.audio !== false) {
       audio = { checked: true, hasAudio: meta.hasAudio }
       if (meta.hasAudio) {
         const [levels, transcript] = await Promise.allSettled([
-          analyzeAudio(file, meta.duration),
+          analyzeAudio(file, meta.duration, signal),
           body.audioModel ? transcribeFile(body.audioModel, file, {
             instruction: body.audioInstruction || [
               'Transcribe all speech in this audio verbatim, in the language spoken.',
@@ -617,7 +773,7 @@ export function apply(ctx, config = {}) {
               'Do not guess or add words that are not audible; never infer content from anything but the audio.',
               'Output only that.',
             ].join('\n'),
-          }) : Promise.resolve(''),
+          }, signal) : Promise.resolve(''),
         ])
         if (levels.status === 'fulfilled') Object.assign(audio, levels.value)
         else audio.levelsError = String(levels.reason && levels.reason.message || levels.reason)
@@ -658,26 +814,15 @@ export function apply(ctx, config = {}) {
       content.push({ type: 'text', text: `Frame at ${f.time}s:` })
       content.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${(await fsp.readFile(f.file)).toString('base64')}` } })
     }
-    const up = await postJson('/v1/chat/completions', { model: body.model, messages: [{ role: 'system', content: system }, { role: 'user', content }] })
-    const json = await up.json()
-    const text = messageText(json.choices && json.choices[0] && json.choices[0].message)
-    let parsed = {}
-    try { parsed = JSON.parse((String(text).replace(/```(?:json)?/gi, '').match(/\{[\s\S]*\}/) || ['{}'])[0]) } catch { /* scored below as unknown */ }
-    const byIndex = new Map((Array.isArray(parsed.criteria) ? parsed.criteria : []).map((c, i) => [Number.isInteger(c.index) ? c.index : i, c]))
-    const scored = criteria.map((c, i) => {
-      const r = byIndex.get(i) || {}
-      const score = Math.min(10, Math.max(0, Number(r.score)))
-      return { ...c, score: Number.isFinite(score) ? score : 0, comment: String(r.comment || (byIndex.size ? '' : text.slice(0, 300))) }
-    })
-    const totalWeight = scored.reduce((s, c) => s + c.weight, 0)
-    const score = Math.round(scored.reduce((s, c) => s + c.score * c.weight, 0) / (totalWeight * 10) * 100)
-    const mustFailed = scored.filter((c) => c.must && c.score < 6).map((c) => c.text)
-    sendJson(res, 200, {
-      pass: score >= passScore && !mustFailed.length,
-      score, passScore, mustFailed,
-      criteria: scored,
-      summary: String(parsed.summary || ''),
-      suggestions: String(parsed.suggestions || ''),
+    const { value, raw } = await askJson(body.model, [{ role: 'system', content: system }, { role: 'user', content }], (text) => parseReview(text, criteria.length), signal)
+    const result = judge(criteria, value && value.scores, passScore)
+    // A result that needs a person is not a 200: a caller that only looks at `pass` must not mistake it for a fail.
+    sendJson(res, result.verdict === 'manual' ? 422 : 200, {
+      ...(result.verdict === 'manual' ? { error: 'The review needs a person', code: value ? 'incomplete' : 'unparseable', raw } : {}),
+      ...result,
+      passScore,
+      summary: value ? value.summary : '',
+      suggestions: value ? value.suggestions : '',
       frames: frames.map(({ time, url }) => ({ time, url })),
       audio,
       meta,
@@ -692,7 +837,7 @@ export function apply(ctx, config = {}) {
   let indexQueue = Promise.resolve()
 
   async function writeAtomic(file, text) {
-    await fsp.mkdir(boardsDir, { recursive: true })
+    await fsp.mkdir(dirname(file), { recursive: true })
     const tmp = `${file}.${randomUUID().slice(0, 8)}.tmp`
     await fsp.writeFile(tmp, text)
     await fsp.rename(tmp, file)
@@ -766,25 +911,29 @@ export function apply(ctx, config = {}) {
   const POST_ROUTES = {
     '/boards/reveal': (req, res) => revealBoards(res),
     '/text': (req, res, body) => generateText(req, res, body),
-    '/decide': (req, res, body) => decide(res, body),
-    '/image': (req, res, body) => generateImage(res, body),
+    '/decide': (req, res, body, signal) => decide(res, body, signal),
+    '/image': (req, res, body, signal) => generateImage(res, body, signal),
     '/video': (req, res, body) => createVideo(res, body),
-    '/speech': (req, res, body) => speech(res, body),
-    '/transcribe': (req, res, body) => transcribe(res, body),
-    '/embed': (req, res, body) => embed(res, body),
-    '/rerank': (req, res, body) => rerank(res, body),
-    '/review': (req, res, body) => review(res, body),
+    '/speech': (req, res, body, signal) => speech(res, body, signal),
+    '/transcribe': (req, res, body, signal) => transcribe(res, body, signal),
+    '/embed': (req, res, body, signal) => embed(res, body, signal),
+    '/rerank': (req, res, body, signal) => rerank(res, body, signal),
+    '/review': (req, res, body, signal) => review(res, body, signal),
     '/upload': (req, res, body) => upload(res, body),
   }
 
   async function handler(req, res) {
+    // When the page goes away, whatever it was waiting for is cancelled upstream too.
+    const gone = new AbortController()
+    res.on('close', () => { if (!res.writableFinished) gone.abort() })
     try {
       const url = new URL(req.url || '/', 'http://local')
       const sub = url.pathname.slice(PREFIX.length) || '/'
       const method = req.method || 'GET'
       if ((method === 'GET' || method === 'HEAD') && sub.startsWith('/media/')) return await serveMedia(req, res, decodeURIComponent(sub.slice(7)))
-      if (method === 'GET' && sub === '/models') return sendJson(res, 200, await listModels())
+      if (method === 'GET' && sub === '/models') return sendJson(res, 200, { ...await listModels(), limits })
       if (method === 'GET' && sub.startsWith('/video/')) return await videoStatus(res, decodeURIComponent(sub.slice(7)))
+      if (method === 'GET' && sub.startsWith('/video-request/')) return await findVideo(res, decodeURIComponent(sub.slice(15)))
       if (method === 'GET' && sub === '/boards') return await listBoards(res)
       if (method === 'GET' && sub.startsWith('/boards/')) return await getBoard(res, decodeURIComponent(sub.slice(8)))
       const boardOp = /^\/boards\/([\w-]{1,64})(\/delete)?$/.exec(sub)
@@ -796,12 +945,12 @@ export function apply(ctx, config = {}) {
       if (method === 'POST' && POST_ROUTES[sub]) {
         if (!sameOrigin(req)) return sendJson(res, 403, { error: 'forbidden' })
         const body = await readJson(req, sub === '/upload' ? 60 * 1024 * 1024 : 4 * 1024 * 1024)
-        return await POST_ROUTES[sub](req, res, body)
+        return await POST_ROUTES[sub](req, res, body, gone.signal)
       }
       sendJson(res, 404, { error: 'not found' })
     } catch (error) {
-      if (error && error.name === 'AbortError') { if (!res.writableEnded) res.end(); return }
-      sendJson(res, (error && error.status) || 500, { error: String((error && error.message) || error) })
+      if (gone.signal.aborted || (error && error.name === 'AbortError')) { if (!res.writableEnded) res.end(); return }
+      sendJson(res, (error && error.status) || 500, { error: String((error && error.message) || error), code: (error && typeof error.code === 'string' && error.status && error.code) || undefined })
     }
   }
 
