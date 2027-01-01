@@ -27,7 +27,7 @@ Write one criterion per line. `|` sets its weight, and a leading `!` makes it a 
 
 A failed video can be redone automatically, up to a limit you set (five at most), with the review notes added to the prompt. Every version is kept. The node shows them side by side with their scores and passes on the one that missed the fewest must-pass items and scored highest. If you prefer another, click it: the video node and everything else linked to it switch to that version too. Pass and Fail are separate outputs, so each can lead somewhere different.
 
-You can also require a length, an aspect ratio or a minimum mean volume. `ffmpeg` measures these without asking a model, and a video that misses one fails whatever its score.
+You can also require a length, an aspect ratio or a minimum mean volume. `ffmpeg` measures these without asking a model, and a video that misses one fails whatever its score. New video review nodes ask for a mean volume of at least -40 dB; clear the field to skip the check.
 
 Image review works from the same kind of criteria. It takes up to 12 pictures at once and passes on the best. Linked to a single image generation node, it can have the picture redone as well.
 

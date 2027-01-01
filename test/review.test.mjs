@@ -380,15 +380,79 @@ test('a version a person passed is not replaced by one that failed', async () =>
   assert.deepEqual([d.file('v', 'video'), d.review('a').byHand], ['v2', true])
 })
 
-test('of reviews that read each other, the later one cannot start an endless round of redos', async () => {
+test('where a review that may have it redone reads another one, the newest version stays and every run asks first', async () => {
   const c = make([image(), look('a'), look('b')], [['i', 'image', 'a', 'image'], ['i', 'image', 'b', 'image'], ['a', 'report', 'b', 'brief']], () => 30)
-  await c.engine.runChanged()
-  assert.deepEqual([c.count('/image'), c.pending()], [5, 0])
-  // A third review does not switch the video while another is still judging it.
+  assert.equal(c.engine.costOf(allOf(c), false).imageRedos, 4)
+  // Both pass the second version, so nothing more is bought, whatever the first one scored.
+  for (const redoA of [true, false]) {
+    const table = { a: { v1: 90 }, b: { v1: 50 } }
+    const d = make([video(), review('a', { maxRetries: 1, autoRetry: redoA }), review('b', { maxRetries: 1 })], two([['a', 'report', 'b', 'brief']]), (f, who) => table[who][f] ?? (who === 'a' ? 80 : 95))
+    for (let k = 0; k < 5; k += 1) await d.engine.runChanged()
+    assert.deepEqual([d.count('/video'), d.file('v', 'video'), d.pending()], [2, 'v2', 0])
+  }
+  // A reader that cannot have it redone does not stand in the way: the first review settles, then it judges that version.
+  const e = make([video(), review('a'), review('b', { autoRetry: false })], two([['a', 'report', 'b', 'brief']]), (f, who) => (who === 'b' ? 10 : { v1: 65, v2: 50, v3: 30 }[f]))
+  await e.engine.runChanged()
+  assert.deepEqual([e.file('v', 'video'), e.review('b').video.url, e.pending()], ['v1', `${MEDIA}v1.mp4`, 0])
   const table = { a: { v1: 50, v2: 90 }, b: { v1: 90, v2: 90 }, c: { v1: 65, v2: 50 } }
-  const d = make([video(), review('a'), review('b', { autoRetry: false }), review('c', { autoRetry: false })], [...two([['a', 'report', 'b', 'brief']]), ['v', 'video', 'c', 'video']], (f, who) => table[who][f] ?? 5)
+  const g = make([video(), review('a'), review('b', { autoRetry: false }), review('c', { autoRetry: false })], [...two([['a', 'report', 'b', 'brief']]), ['v', 'video', 'c', 'video']], (f, who) => table[who][f] ?? 5)
+  await g.engine.runChanged()
+  assert.deepEqual([g.count('/video'), g.file('v', 'video'), g.pending()], [2, 'v2', 0])
+})
+
+test('a new video whose review request fails is kept, with the error, and only judged again', async () => {
+  let down = true
+  const c = make([video(), review('r', { maxRetries: 1 })], [['v', 'video', 'r', 'video']], scores({ v1: 30, v2: 90 }), (p, body) => (p === '/review' && body.video.includes('v2') && down ? json({ error: 'gateway' }, 502) : undefined))
+  await c.engine.runChanged()
+  assert.deepEqual([c.file('v', 'video'), c.get('r').status, c.get('r').error], ['v2', 'error', 'gateway'])
+  down = false
+  await c.engine.runChanged()
+  assert.deepEqual([c.count('/video'), c.file('r', 'pass'), c.pending()], [2, 'v2', 0])
+})
+
+test('the last thing a person chose stays, whoever else has judged it', async () => {
+  const again = async (c, id) => { c.engine.askAgain(id); c.engine.answer(true); await until(() => !c.engine.isRunning()) }
+  // b was linked later and has not seen the version picked.
+  const c = make([video(), review('a', { maxRetries: 1 }), review('b', { autoRetry: false })], [['v', 'video', 'a', 'video']], scores({ v1: 60, v2: 50, v3: 40 }))
+  await c.engine.runChanged()
+  c.store.set((d) => ({ ...d, edges: [...d.edges, { id: 'late', from: 'v', fromPort: 'video', to: 'b', toPort: 'video' }] }))
+  await c.engine.runChanged()
+  c.engine.pickVersion('a', `${MEDIA}v2.mp4`)
+  await again(c, 'a')
+  assert.equal(c.file('v', 'video'), 'v2')
+  // b could not read the version picked: the question stays open.
+  const d = make([video(), review('a', { maxRetries: 1 }), review('b', { autoRetry: false })], two(), (f, who) => (who === 'b' && f === 'v1' ? 'manual' : { v1: 20, v2: 50, v3: 10 }[f]))
   await d.engine.runChanged()
-  assert.deepEqual([d.count('/video'), d.file('v', 'video'), d.pending()], [2, 'v2', 0])
+  d.engine.pickVersion('a', `${MEDIA}v1.mp4`)
+  await again(d, 'a')
+  assert.deepEqual([d.file('v', 'video'), d.get('b').status], ['v1', 'manual'])
+  // Passed by hand, then another one picked after all.
+  const e = make([video(), review('a', { maxRetries: 1, autoRetry: false }), review('b', { maxRetries: 1 })], two(), (f, who) => (who === 'a' && f === 'v1' ? 'manual' : { v1: 20, v2: 50, v3: 10 }[f]))
+  await e.engine.runChanged()
+  e.engine.pickVersion('b', `${MEDIA}v1.mp4`)
+  e.engine.resolveReview('a', true)
+  e.engine.pickVersion('b', `${MEDIA}v2.mp4`)
+  await again(e, 'b')
+  assert.deepEqual([e.file('v', 'video'), e.review('a').picked, e.review('a').versions.filter((v) => v.picked).length], ['v2', true, 1])
+})
+
+test('a video set aside and then wanted again is picked up after a reload', async () => {
+  const c = make([video(), review()], [['v', 'video', 'r', 'video']], scores({ v1: 65, v2: 50, v3: 90 }))
+  c.o.ready = (n) => n !== 3
+  const run = c.engine.runChanged()
+  await until(() => c.get('v').job?.id === 'job3')
+  c.engine.stop(); await run
+  c.engine.pickVersion('r', `${MEDIA}v1.mp4`)
+  c.engine.runNode('v')
+  await tick(20)
+  const saved = JSON.parse(JSON.stringify(c.store.get()))
+  c.engine.dispose()
+  c.o.ready = () => true
+  const d = make([], [], () => 90)
+  d.store.set(T.normalizeDoc(saved))
+  d.engine.recover()
+  await until(() => d.file('v', 'video') === 'v3')
+  assert.equal(d.count('/video'), 0)
 })
 
 test('the best version is still chosen when the run was stopped just before that', async () => {

@@ -560,6 +560,15 @@ window.__ModuleLoader__.load({
     const stillAsked = ({ node, inputs }, v) => !!v.from && v.key === keyOf(typeOf(node), node.params, { ...inputs, [REVIEWED[typeOf(node)]]: [v.from] });
     /** Whether a version comes from what the generator was last asked by hand or by a run, and not from before that. */
     const ofBatch = (gen, v) => v.made === gen.key && v.batch === gen.batch;
+    /**
+     * Whether a review that may have this generator run again reads what another review says about the same thing.
+     * Each new version then changes what it is asked, and a version put back changes it once more, so nothing is chosen here: the newest version stays.
+     */
+    function entangled(d, all, src) {
+      const reviews = d.notes.filter((n) => isReview(n) && sourceOf(d, n.id) === src).map((n) => n.id);
+      const above = (id, found = new Set()) => { for (const x of all.get(id).ups) if (!found.has(x)) { found.add(x); above(x, found); } return found; };
+      return reviews.length > 1 && reviews.some((id) => { const up = redoLimit(all.get(id).node.params || {}) ? above(id) : null; return up && reviews.some((x) => x !== id && up.has(x)); });
+    }
     /** Whether running this review may change what its generator gives out: by having it run again, or by settling on an earlier version after a run that was stopped. */
     function maySwap(d, all, id, act) {
       const info = all.get(id);
@@ -1456,21 +1465,36 @@ window.__ModuleLoader__.load({
           __review: r,
         };
       }
-      /** A review node that has settled on another of its versions. With `mark`, because a person picked it. */
-      const withVersion = (n, v, mark) => {
+      /** A review node that has settled on another of its versions. */
+      const withVersion = (n, v) => {
         const { versions, asked, total, history: tries } = n.outputs.__review;
         const image = typeOf(n) === 'review.image' ? { image: v.from ? [v.from] : n.outputs.__review.image } : {};
-        const at = mark ? { ...v, picked: true } : v;
-        const list = mark && versions ? versions.map(({ picked, ...x }, i) => (versions[i] === v ? at : x)) : versions;
-        return { ...n, status: v.verdict === 'manual' ? 'manual' : 'done', error: null, key: v.key, outputs: reviewOutputs(typeOf(n), at, { versions: list, asked: v.asked || asked, total, history: tries, ...image }) };
+        return { ...n, status: v.verdict === 'manual' ? 'manual' : 'done', error: null, key: v.key, outputs: reviewOutputs(typeOf(n), v, { versions, asked: v.asked || asked, total, history: tries, ...image }) };
       };
       /**
        * Give a generator back one of the versions it made, and have its reviews stand for that one. One change, so nothing ever sees half of it.
        * A video still being made is no longer waited for: fetched after a reload, it would take the place of this one.
        */
-      const putBack = (src, { from, made }, picks, mark) => store.set((d) => ({ ...d, notes: d.notes.map((n) => (
+      const putBack = (src, { from, made }, picks) => store.set((d) => ({ ...d, notes: d.notes.map((n) => (
         n.id === src ? { ...n, ...(n.job ? { job: { ...n.job, aside: true } } : {}), outputs: { ...n.outputs, [typeOf(n)]: from }, key: made, status: 'done', error: null, statusText: '' }
-          : picks.has(n.id) ? withVersion(n, picks.get(n.id), mark) : n)) }));
+          : picks.has(n.id) ? withVersion(n, picks.get(n.id)) : n)) }));
+      /** What these reviews have said about one version, for those that have seen it. */
+      const saidOf = (reviews, media) => new Map(reviews.flatMap((n) => {
+        const same = versionsOf(n).filter((v) => v.key && mediaId(v.from) === media);
+        return same.length ? [[n.id, same.find((v) => v.picked) || bestOf(same)]] : [];
+      }));
+      /** Note which version a person wants, in every review of the same thing, in place of any earlier choice. */
+      const markChosen = (id, v) => store.set((d) => {
+        const src = sourceOf(d, id);
+        const same = (n, x) => (n.id === id ? x.url === v.url : !!v.from && mediaId(x.from) === mediaId(v.from));
+        const mark = (n, { picked, ...x }) => (same(n, x) ? { ...x, picked: true } : x);
+        return { ...d, notes: d.notes.map((n) => {
+          const r = (n.outputs || {}).__review;
+          if (!r || (n.id !== id && !(src && isReview(n) && sourceOf(d, n.id) === src))) return n;
+          const marked = mark(n, r);
+          return { ...n, outputs: { ...n.outputs, __review: Array.isArray(r.versions) ? { ...marked, versions: r.versions.map((x) => mark(n, x)) } : marked } };
+        }) };
+      });
 
       /**
        * After reviews of a generator's output have finished: the version that did best is the one everybody gets.
@@ -1482,16 +1506,13 @@ window.__ModuleLoader__.load({
         if (!gen || !gen.key || gen.status !== 'done') return;
         const now = mediaId((gen.outputs || {})[typeOf(gen)]);
         const all = standing(store.get());
-        const voters = [];
-        for (const n of store.get().notes) {
-          const r = (n.outputs || {}).__review;
+        const reviews = store.get().notes.filter((n) => (n.outputs || {}).__review && sourceAbove(n.id) === src && (ids.includes(n.id) || !isBusy(n)));
+        if (reviews.some((n) => n.status === 'manual' && mediaId(judgedBy(typeOf(n), n.outputs.__review)[0]) === now)) return; // a person has to look at this one
+        const voters = reviews.map((n) => {
           const mine = ids.includes(n.id);
-          if (!r || sourceAbove(n.id) !== src || (!mine && isBusy(n))) continue;
-          if (n.status === 'manual' && mediaId(judgedBy(typeOf(n), r)[0]) === now) return; // a person has to look at this one
-          const versions = versionsOf(n).filter((v) => v.from && v.verdict !== 'manual' && (v.made ? ofBatch(gen, v) : mediaId(v.from) === now)
-            && (mine ? v.asked === r.asked : stillAsked(all.get(n.id), v)));
-          if (versions.length) voters.push({ id: n.id, mine, versions });
-        }
+          return { id: n.id, mine, versions: versionsOf(n).filter((v) => v.from && v.verdict !== 'manual' && (v.made ? ofBatch(gen, v) : mediaId(v.from) === now)
+            && (mine ? v.asked === n.outputs.__review.asked : stillAsked(all.get(n.id), v))) };
+        }).filter((x) => x.versions.length);
         const of = (voter, media) => { const list = voter.versions.filter((v) => mediaId(v.from) === media); return list.length ? bestOf(list) : null; };
         // Not every review has seen what is there now, and those that have are content with it: the next run asks the others.
         const seen = voters.map((x) => of(x, now)).filter(Boolean);
@@ -1500,19 +1521,24 @@ window.__ModuleLoader__.load({
         const takesOf = (who) => (!who.length ? [] : [...new Map(who[0].versions.map((v) => [mediaId(v.from), v.from]))].flatMap(([media, from]) => {
           const picks = new Map(who.map((x) => [x.id, of(x, media)]));
           const each = [...picks.values()];
-          return each.every(Boolean) ? [{ from, made: gen.key, picks, missed: each.reduce((n, v) => n + missed(v), 0), passes: each.filter((v) => v.pass).length, hand: each.some((v) => v.picked || (v.byHand && v.pass)) }] : [];
+          return each.every(Boolean) ? [{ from, made: gen.key, picks, missed: each.reduce((n, v) => n + missed(v), 0), passes: each.filter((v) => v.pass).length }] : [];
         }));
         let takes = takesOf(voters);
         if (!takes.length) takes = takesOf(voters.filter((x) => x.mine));
-        if (!takes.length) return;
         // Scores are compared only where both versions have one. Equally good: the later one, which was made knowing what was wrong with the earlier.
         const ahead = (x, y) => [...x.picks].reduce((n, [id, v]) => { const w = y.picks.get(id); return v.score == null || w.score == null ? n : n + w.score - v.score; }, 0);
         const better = (x, y) => ((x.missed - y.missed || y.passes - x.passes || ahead(x, y)) >= 0 ? y : x);
-        let best = takes.reduce(better);
-        // What a person picked or passed stays, unless a later version satisfies every review.
-        const kept = takes.filter((x) => x.hand);
-        if (kept.length) { const last = kept.reduce(better); if (best.passes < best.picks.size || takes.indexOf(best) < takes.indexOf(last)) best = last; }
-        if (mediaId(best.from) !== now) putBack(src, best, best.picks);
+        const best = takes.length ? takes.reduce(better) : null;
+        // What a person picked or passed last stays, unless a later version satisfies every review.
+        const lists = reviews.map((n) => versionsOf(n).filter((v) => v.from && v.made && ofBatch(gen, v))).filter((x) => x.length);
+        const chosen = lists.flat().find((v) => v.picked);
+        if (chosen) {
+          const media = mediaId(chosen.from);
+          const place = (list, m) => list.findIndex((v) => mediaId(v.from) === m);
+          const later = best && lists.some((list) => place(list, media) >= 0 && place(list, mediaId(best.from)) > place(list, media));
+          if (!later || best.passes < lists.length) { if (media !== now) putBack(src, chosen, saidOf(reviews, media)); return; }
+        }
+        if (best && mediaId(best.from) !== now) putBack(src, best, best.picks);
       }
 
       /** Whether a review still has the same files linked as the ones it judged. */
@@ -1532,20 +1558,19 @@ window.__ModuleLoader__.load({
         const src = sourceAbove(id);
         if (!v.from || !v.made) { // several sources, or none that can make another: only this review changes
           if (!sameFiles(standing(store.get()).get(id))) { toast(t('videoChanged')); return; }
-          store.set((d) => ({ ...d, notes: d.notes.map((n) => (n.id === id ? withVersion(n, v, true) : n)) }));
+          markChosen(id, v);
+          update(id, (n) => withVersion(n, versionsOf(n).find((x) => x.url === url)));
           return;
         }
         const gen = src && find(src);
         const now = gen && mediaId((gen.outputs || {})[typeOf(gen)]);
         if (!now || !versionsOf(node).some((x) => mediaId(x.from) === now)) { toast(t('videoChanged')); return; } // it has made something else since
         if (isBusy(gen) || waits.has(src)) { toast(t('afterRun')); return; }
-        const picks = new Map([[id, v]]);
-        for (const n of store.get().notes) {
-          if (n.id === id || sourceAbove(n.id) !== src || isBusy(n) || !(n.outputs || {}).__review) continue;
-          const same = versionsOf(n).filter((x) => x.key && mediaId(x.from) === mediaId(v.from));
-          if (same.length && mediaId(judgedBy(typeOf(n), n.outputs.__review)[0]) !== mediaId(v.from)) picks.set(n.id, bestOf(same));
-        }
-        putBack(src, v, picks, true);
+        markChosen(id, v);
+        const others = store.get().notes.filter((n) => n.id === id || (sourceAbove(n.id) === src && !isBusy(n) && (n.outputs || {}).__review));
+        const picks = saidOf(others, mediaId(v.from));
+        picks.set(id, versionsOf(find(id)).find((x) => x.url === url));
+        putBack(src, v, picks);
       }
 
       /** Change a node's job, but only while it is still the same request. */
@@ -1671,6 +1696,7 @@ window.__ModuleLoader__.load({
         const v = { ...shown, verdict: pass ? 'pass' : 'fail', pass, byHand: true, key: info.key };
         const versions = Array.isArray(r.versions) ? r.versions.map((x) => (x === shown ? v : x)) : undefined;
         update(id, (n) => withVersion({ ...n, outputs: { ...n.outputs, __review: { ...r, versions } } }, v));
+        if (pass) markChosen(id, v);
         toast(t('resolved'));
       }
       /** A person picks the branch a model could not. */
@@ -1710,7 +1736,7 @@ window.__ModuleLoader__.load({
           catch (e) { if (e.data && e.data.verdict === 'manual') return e.data; throw e; } // nobody could judge it: a person decides, and it is never redone
         };
         // The redo writes down which model it uses. Done first, so that every version is known to answer the same request.
-        if (src && retries && find(src).key) pin(src, withModels(find(src)));
+        if (src && find(src).key) pin(src, withModels(find(src)));
         let gen = (src && find(src)) || {};
         // Versions judged before still count while the generator goes on from them, as after a run that was stopped. A result asked for by hand starts afresh.
         const before = (node.outputs || {}).__review;
@@ -1815,7 +1841,10 @@ window.__ModuleLoader__.load({
           const waiting = liveJob(find(node.id));
           // Without the review's notes, so a redo that was cut short still counts as the same video.
           const sig = fingerprint(req);
-          if (waiting && (!waiting.sig || waiting.sig === sig)) return { video: await waitForJob(node.id, signal, progress) };
+          if (waiting && (!waiting.sig || waiting.sig === sig)) {
+            setJob(node.id, waiting.rid, { aside: undefined }); // wanted after all
+            return { video: await waitForJob(node.id, signal, progress) };
+          }
           return slot('video', async () => {
             // Saved before sending, so a reload at any later moment can ask the Host what became of it.
             // The job it replaces is kept along with it until the gateway has accepted this one.
@@ -2025,7 +2054,7 @@ window.__ModuleLoader__.load({
       /** Pressing run on a node that is already up to date, or that waits for a person, means: ask again. */
       const forceFor = (id) => { const s = standing(store.get()).get(id); return s && (s.state === 'fresh' || s.state === 'waiting') ? id : false; };
 
-      /** What a run could cost, or null when it can make no video. Skipped branches and unchanged inputs make it less, never more. */
+      /** What a run could cost, or null when there is nothing to ask about. Skipped branches and unchanged inputs make it less, never more. */
       function costOf(targets, force) {
         const d = store.get();
         const all = standing(d);
@@ -2034,6 +2063,7 @@ window.__ModuleLoader__.load({
         const cost = { nodes: 0, counts, videos: 0, maybe: 0, adopt: 0, remade: 0, redos: 0, imageRedos: 0 };
         // Whether anything above a node may give it different inputs. Rules and templates give the same answer to the same input.
         const redone = new Set([...acts].filter(([id, act]) => maySwap(d, all, id, act)).map(([id]) => sourceAbove(id)).filter(Boolean));
+        let endless = false;
         const replaced = new Set(); // videos whose redo would give up an older job
         const moved = new Map();
         const moves = (id) => {
@@ -2066,12 +2096,14 @@ window.__ModuleLoader__.load({
           if (from) {
             const extra = redoLimit(node.params || {});
             if (type === 'review') cost.redos += extra; else cost.imageRedos += extra;
+            if (extra && !endless) endless = entangled(d, all, from);
             const act = acts.get(from);
             if (extra && liveJob(all.get(from).node) && act !== 'run' && act !== 'check') replaced.add(from);
           }
         }
         cost.remade += replaced.size; // an older job kept on a current video is dropped once a redo is accepted
-        return cost.videos || cost.redos ? cost : null;
+        // Pictures are made without asking, except where every run may ask for more of them.
+        return cost.videos || cost.redos || (endless && cost.imageRedos) ? cost : null;
       }
 
       /** Start a run from the page. Anything that can make a video is confirmed first. */
@@ -2095,7 +2127,7 @@ window.__ModuleLoader__.load({
        * - groups: reviews of the same result finish together. after: other nodes that use it wait for its reviews.
        * Neither applies where it would make a node wait for itself.
        */
-      function sharing(acts, upsOf, redos) {
+      function sharing(all, acts, upsOf, redos, single) {
         let kept = { groups: new Map(), after: new Map() };
         const loops = ({ groups, after }) => {
           const unit = (id) => groups.get(id) || id;
@@ -2116,15 +2148,14 @@ window.__ModuleLoader__.load({
           return [...waits.keys()].some(open);
         };
         const above = (id, found = new Set()) => { for (const x of upsOf(id)) if (!found.has(x)) { found.add(x); above(x, found); } return found; };
-        for (const src of acts.keys()) {
-          const users = [...acts.keys()].filter((id) => upsOf(id).includes(src));
+        // The generator itself need not be part of the run, as when only a review of it is asked again.
+        for (const src of new Set([...redos.values()].map((x) => x.src).filter(Boolean))) {
+          const users = [...acts.keys()].filter((id) => all.get(id).ups.includes(src));
           const reviews = users.filter((id) => sourceAbove(id) === src);
           if (!reviews.some((id) => redos.get(id).swaps)) continue;
-          // A review that reads what another one says about the same thing comes after it, in a group of its own.
-          for (let rest = reviews; rest.length;) {
-            const first = rest.filter((id) => { const up = above(id); return !rest.some((x) => x !== id && up.has(x)); });
-            if (!first.length) break;
-            rest = rest.filter((id) => !first.includes(id));
+          // A review that only reads what another one says about the same thing comes after it.
+          const first = reviews.filter((id) => { const up = above(id); return !reviews.some((x) => x !== id && up.has(x)); });
+          if (first.length && (single || !entangled(store.get(), all, src))) {
             const group = { src, firsts: new Map() };
             group.settled = new Promise((resolve) => { group.settle = resolve; });
             const together = { groups: new Map(kept.groups), after: kept.after };
@@ -2163,7 +2194,7 @@ window.__ModuleLoader__.load({
             const limit = redoLimit(all.get(id).node.params || {});
             return [id, { limit, left: works(id) ? limit : 0, src: sourceAbove(id), swaps: maySwap(store.get(), all, id, acts.get(id)) }];
           }));
-          const { groups, after } = sharing(acts, upsOf, redos);
+          const { groups, after } = sharing(all, acts, upsOf, redos, targets.length === 1 && [...acts.keys()].filter((id) => works(id) && isReview(all.get(id).node)).length === 1);
 
           const memo = new Map();
           const held = new Set(); // waits for a decision above it
@@ -2197,10 +2228,7 @@ window.__ModuleLoader__.load({
                 if (standing({ ...d, notes: d.notes.map((n) => (n === node ? before : n)) }).get(id).holds) { unqueue(id); return before.status === 'manual' ? 'hold' : 'ok'; }
               }
               asked.add(id);
-              const result = await runOne(id, ac.signal, redos.get(id));
-              const { src, swaps } = redos.get(id);
-              if (!groups.has(id) && swaps && !ac.signal.aborted && !store.get().notes.some((n) => n.id !== id && isBusy(n) && sourceAbove(n.id) === src)) choose(src, [id]);
-              return result;
+              return runOne(id, ac.signal, redos.get(id));
             })();
             const group = groups.get(id);
             if (group) group.firsts.set(id, first);
@@ -2226,7 +2254,8 @@ window.__ModuleLoader__.load({
               asked.add(behind);
               results.set(behind, await runOne(behind, ac.signal, redos.get(behind)));
             }
-            if (!ac.signal.aborted && [...results.keys()].some((id) => asked.has(id))) choose(group.src, [...results.keys()].filter((id) => acts.get(id) !== 'blocked' && !held.has(id)));
+            // After a failed request nothing is settled: the newest version has yet to be judged, and the error has to be seen.
+            if (!ac.signal.aborted && ![...results.values()].includes('fail') && [...results.keys()].some((id) => asked.has(id))) choose(group.src, [...results.keys()].filter((id) => acts.get(id) !== 'blocked' && !held.has(id)));
             return results;
           };
           let promises;
