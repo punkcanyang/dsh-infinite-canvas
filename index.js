@@ -924,12 +924,21 @@ export function apply(ctx, config = {}) {
       return Array.isArray(j.boards) ? j.boards : []
     } catch { return [] }
   }
-  /** Serialise index edits so concurrent saves never drop each other's entries. */
+  /**
+   * Serialise index edits so concurrent saves never drop each other's entries. A change that also moved files
+   * returns `undo`, to put them back when the list cannot be written, and `done`, for what may only go once it is.
+   */
   function editIndex(change) {
     const next = indexQueue.then(async () => {
       const boards = await readIndex()
       const result = await change(boards)
-      await writeAtomic(indexFile, JSON.stringify({ version: 1, boards: result.boards }, null, 2))
+      try {
+        await writeAtomic(indexFile, JSON.stringify({ version: 1, boards: result.boards }, null, 2))
+      } catch (e) {
+        if (result.undo) await result.undo()
+        throw e
+      }
+      if (result.done) await result.done().catch(() => {})
       return result.value
     })
     indexQueue = next.catch(() => {})
@@ -980,11 +989,15 @@ export function apply(ctx, config = {}) {
       const file = `${id}-${Date.now()}.json`
       const entry = boards.find((b) => b.id === id)
       if (entry) await writeAtomic(metaFile(file), JSON.stringify(entry))
-      await fsp.rename(join(boardsDir, `${id}.json`), join(trashDir, file)).catch(async (e) => {
+      const moved = await fsp.rename(join(boardsDir, `${id}.json`), join(trashDir, file)).then(() => true, async (e) => {
         await fsp.rm(metaFile(file), { force: true })
         if (e.code !== 'ENOENT') throw e
+        return false
       })
-      return { boards: boards.filter((b) => b.id !== id) }
+      return {
+        boards: boards.filter((b) => b.id !== id),
+        undo: async () => { if (moved) { await fsp.rename(join(trashDir, file), join(boardsDir, `${id}.json`)); await fsp.rm(metaFile(file), { force: true }) } },
+      }
     })
     sendJson(res, 200, { ok: true })
   }
@@ -1021,9 +1034,9 @@ export function apply(ctx, config = {}) {
       const now = Date.now()
       const name = String(kept.name || body.name || 'Canvas').trim().slice(0, 80)
       const entry = { id, name, createdAt: Number(kept.createdAt) || now, updatedAt: now, ...metaOf(doc) }
-      await fsp.rename(from, join(boardsDir, `${id}.json`))
-      await fsp.rm(metaFile(file), { force: true })
-      return { boards: [...boards, entry], value: entry }
+      const to = join(boardsDir, `${id}.json`)
+      await fsp.rename(from, to)
+      return { boards: [...boards, entry], value: entry, undo: () => fsp.rename(to, from), done: () => fsp.rm(metaFile(file), { force: true }) }
     })
     if (!meta) return sendJson(res, 404, { error: 'not found' })
     sendJson(res, 200, { meta })

@@ -275,8 +275,9 @@ test('boards: saves stay in order, and a deleted board is not saved again', asyn
   assert.deepEqual(saved, ['1', '2'])
   inst.engine.update('n', { text: '3' })
   await boards.remove('b1')
+  inst.engine.update('n', { text: '4' })
   await tick(40)
-  assert.deepEqual(saved, ['1', '2'])
+  assert.deepEqual(saved, ['1', '2', '3'], 'saved as it was, so that it can be restored whole')
   assert.equal(calls.filter((c) => c.path.startsWith('/boards/')).at(-1).path, '/boards/b1/delete')
 })
 
@@ -1159,6 +1160,101 @@ test('redo brings back a pasted node with what it has made since', async () => {
   assert.equal(c.store.get().notes.length, 1)
   c.engine.redo()
   assert.deepEqual(c.get(notes[0].id), made)
+})
+
+test('a video whose deletion is undone is fetched, also while a run goes on or right after it was asked for', async () => {
+  const o = { ready: false }
+  const c = make([{ id: 'v', type: 'video', params: { model: 'm', prompt: 'x' } }, { id: 'w', type: 'video', params: { model: 'm', prompt: 'y' } }], [], VIDEO_JOB(o))
+  const run = c.engine.runAll()
+  await until(() => c.count('/video/job1') > 1)
+  drop(c, 'v')
+  await until(() => c.engine.history.away.get('v').resume)
+  c.engine.undo()
+  assert.ok(c.engine.isRunning())
+  o.ready = true
+  await run
+  await until(() => c.get('v').status === 'done', 'the video')
+  assert.deepEqual([c.get('w').status, c.count('/video')], ['done', 2])
+
+  let send
+  const e = make([{ id: 'v', type: 'video', params: { model: 'm', prompt: 'x' } }], [], (p) => (p === '/video' ? new Promise((r) => { send = () => r(json({ id: 'job7' })) }) : json({ status: 'completed', url: `${MEDIA}7.mp4` })))
+  const first = T.POLL.first
+  T.POLL.first = 40
+  try {
+    const ran = e.engine.runAll()
+    await until(() => send)
+    drop(e, 'v')
+    send()
+    await until(() => e.engine.history.away.get('v').job.id)
+    await tick(5)
+    e.engine.undo()
+    await ran
+    await until(() => e.get('v').status === 'done', 'the video asked for just before')
+    assert.equal(e.count('/video'), 1)
+  } finally { T.POLL.first = first }
+})
+
+test('a recording finished after its node was deleted is there when that is undone', () => {
+  const c = make([{ id: 'a', type: 'input.audio', params: { url: `${MEDIA}old.webm` } }], [], () => json({}))
+  drop(c, 'a')
+  c.engine.setParams('a', { url: `${MEDIA}new.webm`, name: 'new' })
+  c.engine.undo()
+  assert.equal(c.get('a').params.url, `${MEDIA}new.webm`)
+})
+
+test('text composed with an input method is one step, apart from what was typed long before', () => {
+  const c = make([{ id: 'n', type: 'note', text: '' }], [], () => json({}))
+  const { history } = c.engine
+  const type = (text) => c.engine.edit('n', { text }, 'n:text')
+  type('a')
+  let back = wait(3000)
+  history.compose(true); type('an'); back(); back = wait(9000); type('ani'); back(); back = wait(20000); type('a你'); history.compose(false); type('a你')
+  back()
+  assert.equal(history.can().undo, 2)
+  c.engine.undo()
+  assert.equal(c.get('n').text, 'a')
+  c.engine.redo()
+  back = wait(60000); type('a你b'); back()
+  assert.equal(history.can().undo, 3)
+})
+
+test('a gesture that comes to nothing keeps what could be redone, and a real one does not', () => {
+  const c = make([{ id: 'n', type: 'note', text: '' }, { id: 'l', type: 'llm', params: {} }], [['n', 'text', 'l', 'prompt']], () => json({}))
+  const { history } = c.engine
+  history.edit((d) => ({ ...d, notes: [...d.notes, { id: 'p', type: 'note', text: 'pasted', x: 0, y: 0, w: 1, h: 1, outputs: {} }] }))
+  c.engine.undo()
+  const link = {}
+  history.edit((d) => ({ ...d, edges: [] }), link)
+  history.cancel(link)
+  assert.deepEqual([history.can(), c.store.get().edges.length], [{ undo: 0, redo: 1 }, 1])
+  const drag = {}
+  c.engine.edit('n', { x: 5 }, drag); c.engine.edit('n', { x: 9 }, drag); c.engine.edit('n', { x: 0 }, drag)
+  assert.deepEqual(history.can(), { undo: 0, redo: 1 })
+  c.engine.redo()
+  assert.equal(c.get('p').text, 'pasted')
+  c.engine.undo()
+  c.engine.edit('n', { x: 5 }, {}); c.engine.edit('n', { w: 50, h: 60 }); c.engine.edit('n', { color: '#a8e6c1' })
+  assert.deepEqual([history.can(), history.away.size], [{ undo: 3, redo: 0 }, 0])
+  c.engine.undo(); c.engine.undo()
+  assert.deepEqual([c.get('n').w, c.get('n').h, c.get('n').color], [1, 1, undefined])
+})
+
+test('restoring a canvas shows the restored file, not what this window knew of it', async () => {
+  let text = 'v1'
+  const calls = []
+  globalThis.fetch = wire(async (p, body) => {
+    if (p === '/boards') return json({ dir: '/x', boards: [{ id: 'b1', name: 'B', updatedAt: 1 }] })
+    if (p === '/boards/b1' && !body) return json({ meta: {}, doc: { version: 2, notes: [{ id: 'n', type: 'note', text, x: 0, y: 0, w: 1, h: 1 }], edges: [], view: { x: 0, y: 0, scale: 1 } } })
+    return json({ meta: { id: 'b1', name: 'B' }, boards: [] })
+  }, calls)
+  const boards = T.createBoards((k) => k, T.createStore(() => ({ status: 'idle' })))
+  await boards.start()
+  await until(() => boards.instance('b1').state.get().status === 'ready')
+  text = 'v2' // edited and deleted in another window
+  await boards.restore('b1-1767225600000.json', 'B')
+  await until(() => boards.instance('b1').state.get().status === 'ready')
+  assert.equal(boards.instance('b1').store.get().notes[0].text, 'v2')
+  assert.equal(calls.filter((c) => c.path === '/boards/b1' && c.body).length, 0)
 })
 
 test('a link put back where it was leaves no trace', () => {

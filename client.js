@@ -730,6 +730,8 @@ window.__ModuleLoader__.load({
     function createHistory(store) {
       let past = [];
       let future = [];
+      let shelf = null; // what could be redone before the gesture under way began, in case it comes to nothing
+      let composing = null; // text being composed with an input method: one step, however long choosing the characters takes
       const away = new Map();
 
       /** Put one side of a step on the canvas: 0 for how it was, 1 for how it became. */
@@ -771,7 +773,7 @@ window.__ModuleLoader__.load({
       function tidy() {
         if (past.length > HISTORY.steps) past = past.slice(-HISTORY.steps);
         if (!away.size) return;
-        const kept = new Set([...past, ...future].flatMap((s) => (s.order ? s.order.flat() : [])));
+        const kept = new Set([...past, ...future, ...(shelf ? shelf.steps : [])].flatMap((s) => (s.order ? s.order.flat() : [])));
         for (const id of away.keys()) if (!kept.has(id)) away.delete(id);
       }
 
@@ -779,6 +781,7 @@ window.__ModuleLoader__.load({
         const step = from[from.length - 1];
         if (!step || (only && !within(step, only))) return null;
         from.pop();
+        shelf = null;
         step.group = null; // what is done next is a step of its own
         to.push(step);
         return apply(step, side);
@@ -799,11 +802,14 @@ window.__ModuleLoader__.load({
           if (step) {
             const now = Date.now();
             const last = past[past.length - 1];
-            const joins = !!last && !!group && last.group === group && !future.length && (typeof group === 'object' || now - last.at < HISTORY.pause);
+            const joins = !!last && !!group && last.group === group && !future.length
+              && (typeof group === 'object' || now - last.at < HISTORY.pause || (!!composing && composing.step === last));
             const whole = joins ? joinEdits(last, step) : step;
             if (joins) past.pop();
             if (whole) past.push({ ...whole, group, at: now });
-            future = [];
+            if (composing) composing.step = whole ? past[past.length - 1] : null;
+            if (!joins && !(shelf && shelf.group === group)) shelf = group && typeof group === 'object' ? { group, steps: future } : null;
+            future = !whole && shelf ? shelf.steps : [];
             if (step.order) { const stay = new Set(step.order[1]); for (const n of a.notes) if (!stay.has(n.id)) away.set(n.id, n); }
             tidy();
           }
@@ -813,7 +819,20 @@ window.__ModuleLoader__.load({
         undo: (only) => move(past, future, 0, only),
         redo: (only) => move(future, past, 1, only),
         /** Take back a gesture that came to nothing, as if it had not been made. */
-        cancel(group) { const last = past[past.length - 1]; if (last && last.group === group) { past.pop(); apply(last, 0); tidy(); } },
+        cancel(group) {
+          const last = past[past.length - 1];
+          if (!last || last.group !== group) return;
+          past.pop();
+          if (shelf && shelf.group === group) future = shelf.steps;
+          shelf = null;
+          apply(last, 0);
+          tidy();
+        },
+        /** An input method has begun or finished composing text. */
+        compose(on) {
+          if (!on && composing && composing.step) composing.step.at = Date.now(); // some browsers report the chosen text only after this
+          composing = on ? { step: null } : null;
+        },
         /** Write to a node that is off the canvas. */
         patch(id, change) { if (away.has(id)) away.set(id, change(away.get(id))); },
         can: () => ({ undo: past.length, redo: future.length }),
@@ -1188,7 +1207,7 @@ window.__ModuleLoader__.load({
       const edit = (id, patch, group) => history.edit((d) => patched(d, id, patch), group);
       function setParams(id, patch) {
         const node = find(id);
-        if (!node) return;
+        if (!node) { update(id, (n) => ({ params: { ...(n.params || {}), ...patch } })); return; } // a recording or an upload that was finished after its node was deleted
         // A model shown as the default is written down before another is chosen: choosing one changes the default, and undo has to lead back to what was shown.
         const p = node.params || {};
         if ((modOf(node).params || []).some((s) => s.kind === 'model' && s.key in patch && !p[s.key])) pin(id, withModels(node));
@@ -1303,7 +1322,7 @@ window.__ModuleLoader__.load({
       async function waitForJob(id, signal, progress, delay = 0) {
         let failures = 0;
         let pause = POLL.first;
-        const rid = ((find(id) || {}).job || {}).rid;
+        const rid = ((find(id) || history.away.get(id) || {}).job || {}).rid;
         if (delay) await sleep(delay, signal);
         for (let polls = 1; ; polls += 1) {
           const job = (find(id) || {}).job;
@@ -1958,7 +1977,7 @@ window.__ModuleLoader__.load({
         for (const id of made.back) {
           if (!find(id).resume) continue;
           update(id, { resume: undefined });
-          if (!current) resumeJob(id);
+          resumeJob(id); // also during a run: it has let go of this node, and takes it over if it needs it again
         }
         return made;
       }
@@ -2514,13 +2533,24 @@ window.__ModuleLoader__.load({
       const selected = selection.ids.filter((id) => doc.notes.some((n) => n.id === id));
       const select = (ids) => setSelection({ ids, edge: null });
       const capture = (e) => { try { rootRef.current.setPointerCapture(e.pointerId); } catch (_) { /* pointer gone */ } };
-      /** Keyboard focus to the canvas. Text marked inside a node is let go, or it would be what ⌘C copies. */
-      const focusRoot = () => {
-        if (!rootRef.current) return;
-        rootRef.current.focus({ preventScroll: true });
+      /** Let go of text marked inside a node, or it would be what ⌘C copies. */
+      const unmark = () => {
         const marked = window.getSelection();
         if (marked && !marked.isCollapsed) marked.removeAllRanges();
       };
+      /** Keyboard focus to the canvas. */
+      const focusRoot = () => {
+        if (!rootRef.current) return;
+        rootRef.current.focus({ preventScroll: true });
+        unmark();
+      };
+      const libraryOpen = () => !!rootRef.current.parentElement.querySelector('.dic-lib');
+      // A canvas that has just been opened gets the keyboard, so that ⌘V works right after choosing its tab.
+      useEffect(() => {
+        const el = document.activeElement;
+        if (libraryOpen() || (el && (el.isContentEditable || el.matches('textarea,input,select')))) return;
+        rootRef.current.focus({ preventScroll: true });
+      }, []);
 
       const removeNodes = (ids) => {
         engine.history.edit((d) => ({ ...d, notes: d.notes.filter((n) => !ids.includes(n.id)), edges: d.edges.filter((e) => !ids.includes(e.from) && !ids.includes(e.to)) }));
@@ -2539,13 +2569,22 @@ window.__ModuleLoader__.load({
         const v = store.get().view;
         return { left: -v.x / v.scale, top: -v.y / v.scale, right: (el.clientWidth - v.x) / v.scale, bottom: (el.clientHeight - v.y) / v.scale };
       };
+      const inView = (notes) => { const view = viewport(); return notes.some((n) => touches(boundsOf([n]), view)); };
+      /** Move the view when none of these nodes can be seen. */
+      const reveal = (notes) => {
+        const el = rootRef.current;
+        const centre = (at) => setDoc((d) => ({ ...d, view: { ...d.view, x: el.clientWidth / 2 - ((at.left + at.right) / 2) * d.view.scale, y: el.clientHeight / 2 - ((at.top + at.bottom) / 2) * d.view.scale } }));
+        if (!notes.length || inView(notes)) return;
+        centre(boundsOf(notes));
+        if (!inView(notes)) centre(boundsOf([notes[0]])); // far apart, with nothing in the middle
+      };
       /** Add copied nodes next to the originals, or in the middle of the view when those are elsewhere. */
       const insert = (copied) => {
         const { notes } = store.get();
         const from = boundsOf(copied.notes);
         const view = viewport();
         let [dx, dy] = [32, 32];
-        if (!touches({ left: from.left + dx, top: from.top + dy, right: from.right + dx, bottom: from.bottom + dy }, view)) {
+        if (!inView(copied.notes.map((n) => ({ ...n, x: n.x + dx, y: n.y + dy })))) {
           dx = Math.round((view.left + view.right - from.left - from.right) / 2);
           dy = Math.round((view.top + view.bottom - from.top - from.bottom) / 2);
         }
@@ -2557,6 +2596,7 @@ window.__ModuleLoader__.load({
         setEditing(null);
         select(added.map((n) => n.id));
         focusRoot();
+        reveal(added);
       };
       const duplicate = (ids) => { const copied = readNodes(copyNodes(store.get(), ids)); if (copied) insert(copied); };
 
@@ -2580,13 +2620,7 @@ window.__ModuleLoader__.load({
         setEditing(null);
         select(made.ids);
         focusRoot();
-        const notes = store.get().notes.filter((n) => (made.ids.length ? made.ids : made.near).includes(n.id));
-        if (!notes.length) return;
-        const view = viewport();
-        if (notes.some((n) => touches(boundsOf([n]), view))) return;
-        const at = boundsOf(notes);
-        const el = rootRef.current;
-        setDoc((d) => ({ ...d, view: { ...d.view, x: el.clientWidth / 2 - ((at.left + at.right) / 2) * d.view.scale, y: el.clientHeight / 2 - ((at.top + at.bottom) / 2) * d.view.scale } }));
+        reveal(store.get().notes.filter((n) => (made.ids.length ? made.ids : made.near).includes(n.id)));
       };
 
       const addNodeAt = (type, wx, wy) => {
@@ -2648,6 +2682,7 @@ window.__ModuleLoader__.load({
         const adding = e.shiftKey && !on(CONTROLS);
         if (editing) setEditing(null);
         const had = selected.includes(node.id);
+        if (!had) unmark();
         const ids = had && (adding || !on(INTERACTIVE)) ? selected : adding ? [...selected, node.id] : [node.id];
         select(ids);
         if ((node.z || 1) < topZ()) engine.update(node.id, { z: topZ() + 1 });
@@ -2761,6 +2796,14 @@ window.__ModuleLoader__.load({
 
       const onDoubleClick = (e) => {
         if (e.target !== rootRef.current || e.shiftKey) return;
+        // The canvas holds the pointer while a button is down, so a double click on a node arrives here as well.
+        const under = document.elementFromPoint(e.clientX, e.clientY);
+        const on = under && under.closest('.dic-node');
+        if (on) {
+          const node = store.get().notes.find((n) => n.id === on.dataset.id);
+          if (node && typeOf(node) === 'note' && !under.closest(`${CONTROLS},.dic-resize`)) { select([node.id]); setEditing(node.id); }
+          return;
+        }
         const r = rootRef.current.getBoundingClientRect();
         const p = toWorld(e.clientX, e.clientY);
         setMenu({ sx: Math.max(8, Math.min(e.clientX - r.left, r.width - 450)), sy: Math.max(8, Math.min(e.clientY - r.top, r.height - 360)), wx: p.x, wy: p.y });
@@ -2791,7 +2834,9 @@ window.__ModuleLoader__.load({
           const el = document.activeElement;
           const root = rootRef.current;
           if (!root || ask || !root.getClientRects().length) return null;
-          return !el || el === document.body ? root : root.contains(el) ? el : null;
+          if (el && root.contains(el)) return el;
+          if (libraryOpen()) return null; // the library covers the canvas
+          return !el || el === document.body || el.closest('.dic-tabs button') ? root : null;
         },
         down(e) {
           if (!(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing) return;
@@ -2803,7 +2848,7 @@ window.__ModuleLoader__.load({
             : key === 'y' && !IS_MAC && !e.shiftKey ? () => travel(engine.redo, field)
               : field || e.shiftKey ? null
                 : key === 'd' ? () => { if (!e.repeat && selected.length) duplicate(selected); }
-                  : key === 'a' ? () => select(store.get().notes.map((n) => n.id)) : null;
+                  : key === 'a' ? () => { select(store.get().notes.map((n) => n.id)); focusRoot(); } : null;
           if (!does) return;
           e.preventDefault();
           e.stopPropagation();
@@ -2896,7 +2941,7 @@ window.__ModuleLoader__.load({
       const stands = standing(doc);
       const todo = summary(doc);
       const steps = engine.history.can();
-      const inView = (at, min, side, size) => Math.round(Math.max(min, Math.min(at, (rootRef.current ? rootRef.current[side] : 0) - size)));
+      const barAt = (at, min, side, size) => Math.round(Math.max(min, Math.min(at, (rootRef.current ? rootRef.current[side] : 0) - size)));
       const many = selected.length > 1 && !box ? boundsOf(notes.filter((n) => selected.includes(n.id))) : null;
 
       return h('div', {
@@ -2916,6 +2961,8 @@ window.__ModuleLoader__.load({
         onPointerCancel: onPointerUp,
         onDoubleClick,
         onKeyDown,
+        onCompositionStart: () => engine.history.compose(true),
+        onCompositionEnd: () => engine.history.compose(false),
         onMouseDown: (e) => { if (e.shiftKey && !e.target.closest('textarea,input,select')) e.preventDefault(); }, // Shift selects nodes here, not text
       },
       h('div', { className: 'dic-world', style: { transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` } },
@@ -2927,7 +2974,7 @@ window.__ModuleLoader__.load({
         })),
         box ? h('div', { className: 'dic-box', style: { left: box.left, top: box.top, width: box.right - box.left, height: box.bottom - box.top, borderWidth: 1 / view.scale, zIndex: topZ() + 1 } }) : null),
       // Not part of the canvas, so that it keeps its size and never ends up behind the toolbar or out of view.
-      many ? h('div', { className: 'dic-node-bar dic-many', style: { left: inView(view.x + many.left * view.scale, 12, 'clientWidth', 190), top: inView(view.y + many.top * view.scale - 42, 58, 'clientHeight', 70) }, onPointerDown: stopBubble, onDoubleClick: stopBubble },
+      many ? h('div', { className: 'dic-node-bar dic-many', style: { left: barAt(view.x + many.left * view.scale, 12, 'clientWidth', 190), top: barAt(view.y + many.top * view.scale - 42, 58, 'clientHeight', 70) }, onPointerDown: stopBubble, onDoubleClick: stopBubble },
         h('span', null, tf(t, 'selectedN', { n: selected.length })),
         h('button', { type: 'button', className: 'dic-icon-btn', title: `${t('duplicateNodes')} ${keyHint('Mod+D')}`, 'aria-label': t('duplicateNodes'), onClick: () => duplicate(selected) }, ICONS.copy(15)),
         h('button', { type: 'button', className: 'dic-icon-btn dic-danger', title: t('deleteNode'), 'aria-label': t('deleteNode'), onClick: () => removeNodes(selected) }, ICONS.trash(15))) : null,
@@ -3127,8 +3174,8 @@ window.__ModuleLoader__.load({
           // Saved as it stands, before stopping: a run cut short here is recovered when the canvas is next opened.
           // Nothing is retried after that: a later copy of this canvas may already have been edited.
           dispose() { offSave(); offRun(); const saved = saveNow(true); loaded = false; engine.dispose(); return saved; },
-          /** Forget a deleted canvas: nothing it still does may save it again. */
-          async drop() { offSave(); offRun(); loaded = false; clearTimeout(timer); engine.dispose(); await saving; },
+          /** Forget a canvas: nothing it still does may save it again. With `keep` it is saved as it stands first, because a deleted canvas can be restored. */
+          async drop(keep) { offSave(); offRun(); if (keep) await flush(); loaded = false; clearTimeout(timer); engine.dispose(); await saving; },
         };
         instances.set(id, inst);
         return inst;
@@ -3190,7 +3237,7 @@ window.__ModuleLoader__.load({
           const inst = instances.get(id);
           instances.delete(id); // before the tab closes, so closing does not save it
           close(id);
-          if (inst) await inst.drop();
+          if (inst) await inst.drop(true);
           running.set((m) => { if (!(id in m)) return m; const n = { ...m }; delete n[id]; return n; });
           library.set((l) => ({ ...l, boards: l.boards.filter((b) => b.id !== id) }));
           await boardApi(`/boards/${id}/delete`, {});
@@ -3199,6 +3246,9 @@ window.__ModuleLoader__.load({
         /** Bring a deleted canvas back and open it. */
         async restore(file, name) {
           const { meta } = await boardApi('/trash/restore', { file, name });
+          const old = instances.get(meta.id); // as this window knew it before another one deleted it
+          instances.delete(meta.id);
+          if (old) await old.drop(false);
           setMeta(meta);
           open(meta.id);
           await loadTrash();
@@ -3345,6 +3395,18 @@ window.__ModuleLoader__.load({
         lib.dir ? h('div', { className: 'dic-lib-foot', title: lib.dir }, tf(t, 'savedIn', { dir: lib.dir })) : null);
     }
 
+    /** Keeps the tabs and the library usable when a canvas cannot be drawn, such as one from a damaged file. */
+    class Guard extends (React.Component || Object) {
+      constructor(props) { super(props); this.state = { error: null }; }
+      static getDerivedStateFromError(error) { return { error }; }
+      render() {
+        const { t, onClose, children } = this.props;
+        if (!this.state.error) return children;
+        return h('div', { className: 'dic-empty-state' }, h('div', { className: 'dic-err' }, String(this.state.error.message || this.state.error)),
+          h('button', { type: 'button', className: 'dic-ghost', onClick: onClose }, t('closeTab')));
+      }
+    }
+
     function BoardsPage({ t, boards, modelStore }) {
       const tabsState = useSyncExternalStore(boards.tabs.subscribe, () => boards.tabs.get());
       const lib = useSyncExternalStore(boards.library.subscribe, () => boards.library.get());
@@ -3380,7 +3442,7 @@ window.__ModuleLoader__.load({
         body = h('div', { className: 'dic-empty-state' }, h('div', { className: 'dic-err' }, instState.error),
           h('button', { type: 'button', className: 'dic-ghost', onClick: () => boards.close(active) }, t('closeTab')));
       } else {
-        body = h(CanvasPage, { key: active, t, store: inst.store, modelStore, toastStore: inst.toastStore, engine: inst.engine });
+        body = h(Guard, { key: active, t, onClose: () => boards.close(active) }, h(CanvasPage, { t, store: inst.store, modelStore, toastStore: inst.toastStore, engine: inst.engine }));
       }
       return h('div', { className: 'dic-shell', onKeyDown },
         h('style', null, CSS),
