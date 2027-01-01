@@ -33,11 +33,19 @@ A failed video can be redone automatically, up to a limit you set (five at most)
 
 A decision node asks a model to pick one of your options. A condition node follows a rule to True or False. Everything on the other branch turns grey, reads Skipped, and never calls a model.
 
+## Change one thing, rerun one thing
+
+<img src="assets/readme/changes-en.jpg" width="100%" alt="After editing the tagline note: the run button reads Run changes (1), the rerank node is marked Out of date, and the text and speech nodes after it are marked May be out of date">
+
+Edit a note or a setting, and the nodes it affects are marked Out of date straight away. Everything after them reads May be out of date. Run changes runs only those, and if a node comes back with the same answer as before, the nodes below it are left alone. In the picture the taglines were edited, so the video side won't run.
+
+If the inputs are fine but you don't like the result, press Get another result in the node's top right corner. To start from scratch, open the arrow next to the run button and choose Rerun everything.
+
 ## Video is expensive, so it asks first
 
 <img src="assets/readme/safety-en.jpg" width="100%" alt="Three states: the confirmation before a run, the buttons shown when a review can't be read, and a video job kept after stopping">
 
-- Before a run, you see how many model nodes will run, how many videos will be made, and how many more a failed review could add. It only asks when video is involved; text and images run straight away.
+- Before a run, you see the most model nodes that can run, how many videos can be made, and how many more a failed review could add. It only asks when video is involved; text and images run straight away.
 - If a model's answer can't be read, nothing is scored and nothing is redone. The node shows what the model said and waits for you.
 - A video job is written to disk before the request goes out. After a page reload, a stop or a dsh restart, Keep checking picks up the same video.
 
