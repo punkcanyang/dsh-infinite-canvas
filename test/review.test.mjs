@@ -436,6 +436,45 @@ test('the last thing a person chose stays, whoever else has judged it', async ()
   assert.deepEqual([e.file('v', 'video'), e.review('a').picked, e.review('a').versions.filter((v) => v.picked).length], ['v2', true, 1])
 })
 
+test('running one review alone leaves the newest version to a review whose request failed before', async () => {
+  for (const pick of [false, true]) {
+    let down = true
+    const c = make([video(), review('a', { maxRetries: 1 }), review('b', { autoRetry: false })], two(), (f, who) => ({ a: { v1: 60, v2: 65, v3: 62 }, b: { v1: 20, v2: 95, v3: 95 } })[who][f],
+      (p, body) => (p === '/review' && body.video.includes('v2') && body.criteria[0].text === 'b' && down ? json({ error: 'gateway' }, 502) : undefined))
+    await c.engine.runChanged()
+    assert.deepEqual([c.file('v', 'video'), c.get('b').error], ['v2', 'gateway'])
+    down = false
+    if (pick) c.engine.pickVersion('a', `${MEDIA}v1.mp4`)
+    const error = c.get('b').error
+    c.engine.askAgain('a'); c.engine.answer(true)
+    await until(() => !c.engine.isRunning())
+    assert.deepEqual([c.count('/video'), c.file('v', 'video'), c.get('b').error], [3, pick ? 'v1' : 'v3', error])
+    await c.engine.runChanged()
+    assert.deepEqual([c.count('/video'), c.file('v', 'video'), c.pending()], [3, pick ? 'v1' : 'v3', 0])
+  }
+})
+
+test('running alone a review that another one reads does not bring back what that one failed', async () => {
+  for (const a2 of [60, 80]) {
+    const c = make([video(), review('a', { autoRetry: false }), review('b', { maxRetries: 1 })], two([['a', 'report', 'b', 'brief']]), (f, who) => ({ a: { v1: 90, v2: a2 }, b: { v1: 40, v2: 90 } })[who][f] ?? 95)
+    await c.engine.runChanged()
+    c.engine.askNode('a')
+    await until(() => !c.engine.isRunning())
+    await c.engine.runChanged()
+    await c.engine.runChanged()
+    assert.deepEqual([c.count('/video'), c.file('v', 'video'), c.pending()], [2, 'v2', 0])
+  }
+})
+
+test('a version picked by hand is not dropped when there are too many', async () => {
+  const c = make([video(), review('r', { maxRetries: 5 })], [['v', 'video', 'r', 'video']], (f) => (f === 'v1' ? 5 : 20))
+  await c.engine.runChanged()
+  c.engine.pickVersion('r', `${MEDIA}v1.mp4`)
+  for (let k = 0; k < 5; k += 1) { c.engine.askAgain('r'); c.engine.answer(true); await until(() => !c.engine.isRunning()) }
+  assert.ok(c.count('/video') > 24)
+  assert.deepEqual([c.file('v', 'video'), c.review().versions.length, c.review().versions.some((v) => v.picked)], ['v1', 24, true])
+})
+
 test('a video set aside and then wanted again is picked up after a reload', async () => {
   const c = make([video(), review()], [['v', 'video', 'r', 'video']], scores({ v1: 65, v2: 50, v3: 90 }))
   c.o.ready = (n) => n !== 3

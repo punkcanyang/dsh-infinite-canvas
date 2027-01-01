@@ -563,11 +563,12 @@ window.__ModuleLoader__.load({
     /**
      * Whether a review that may have this generator run again reads what another review says about the same thing.
      * Each new version then changes what it is asked, and a version put back changes it once more, so nothing is chosen here: the newest version stays.
+     * When only the review `alone` is run, what matters is whether such a review reads that one.
      */
-    function entangled(d, all, src) {
+    function entangled(d, all, src, alone) {
       const reviews = d.notes.filter((n) => isReview(n) && sourceOf(d, n.id) === src).map((n) => n.id);
       const above = (id, found = new Set()) => { for (const x of all.get(id).ups) if (!found.has(x)) { found.add(x); above(x, found); } return found; };
-      return reviews.length > 1 && reviews.some((id) => { const up = redoLimit(all.get(id).node.params || {}) ? above(id) : null; return up && reviews.some((x) => x !== id && up.has(x)); });
+      return reviews.length > 1 && reviews.some((id) => { const up = redoLimit(all.get(id).node.params || {}) ? above(id) : null; return up && reviews.some((x) => x !== id && up.has(x) && (!alone || x === alone)); });
     }
     /** Whether running this review may change what its generator gives out: by having it run again, or by settling on an earlier version after a run that was stopped. */
     function maySwap(d, all, id, act) {
@@ -1529,6 +1530,8 @@ window.__ModuleLoader__.load({
         const ahead = (x, y) => [...x.picks].reduce((n, [id, v]) => { const w = y.picks.get(id); return v.score == null || w.score == null ? n : n + w.score - v.score; }, 0);
         const better = (x, y) => ((x.missed - y.missed || y.passes - x.passes || ahead(x, y)) >= 0 ? y : x);
         const best = takes.length ? takes.reduce(better) : null;
+        // One whose request failed in an earlier run has yet to judge the newest version: that one stays for it, and so does its error.
+        const failed = reviews.filter((n) => !ids.includes(n.id) && n.status === 'error' && mediaId(judgedBy(typeOf(n), n.outputs.__review)[0]) !== now);
         // What a person picked or passed last stays, unless a later version satisfies every review.
         const lists = reviews.map((n) => versionsOf(n).filter((v) => v.from && v.made && ofBatch(gen, v))).filter((x) => x.length);
         const chosen = lists.flat().find((v) => v.picked);
@@ -1536,9 +1539,9 @@ window.__ModuleLoader__.load({
           const media = mediaId(chosen.from);
           const place = (list, m) => list.findIndex((v) => mediaId(v.from) === m);
           const later = best && lists.some((list) => place(list, media) >= 0 && place(list, mediaId(best.from)) > place(list, media));
-          if (!later || best.passes < lists.length) { if (media !== now) putBack(src, chosen, saidOf(reviews, media)); return; }
+          if (!later || failed.length || best.passes < lists.length) { if (media !== now) putBack(src, chosen, saidOf(reviews.filter((n) => !failed.includes(n)), media)); return; }
         }
-        if (best && mediaId(best.from) !== now) putBack(src, best, best.picks);
+        if (best && !failed.length && mediaId(best.from) !== now) putBack(src, best, best.picks);
       }
 
       /** Whether a review still has the same files linked as the ones it judged. */
@@ -1768,7 +1771,7 @@ window.__ModuleLoader__.load({
           const passing = these.filter((v) => v.pass);
           const shown = passing.length ? bestOf(passing) : these.find((v) => v.verdict === 'manual') || bestOf(these);
           versions = [...versions.map((v) => these.find((x) => x.url === v.url) || v), ...these.filter((x) => !versions.some((v) => v.url === x.url))];
-          if (versions.length > MAX_VERSIONS) { const kept = new Set([...these, ...[...versions].sort(compareVersions)].slice(0, MAX_VERSIONS)); versions = versions.filter((v) => kept.has(v)); }
+          if (versions.length > MAX_VERSIONS) { const kept = new Set([...these, ...versions.filter((v) => v.picked), ...[...versions].sort(compareVersions)].slice(0, MAX_VERSIONS)); versions = versions.filter((v) => kept.has(v)); }
           tries.push({ attempt, score: shown.score, pass: shown.pass, [port]: shown.url });
           const outputs = (total) => reviewOutputs(type, shown, { versions, asked, total, history: tries.slice(), ...(type === 'review' ? {} : { image: values }) });
           if (shown.pass || shown.verdict === 'manual' || attempt > retries) return shown.verdict === 'manual' ? new Hold(outputs(limit + 1)) : outputs(limit + 1);
@@ -2127,7 +2130,7 @@ window.__ModuleLoader__.load({
        * - groups: reviews of the same result finish together. after: other nodes that use it wait for its reviews.
        * Neither applies where it would make a node wait for itself.
        */
-      function sharing(all, acts, upsOf, redos, single) {
+      function sharing(all, acts, upsOf, redos, alone) {
         let kept = { groups: new Map(), after: new Map() };
         const loops = ({ groups, after }) => {
           const unit = (id) => groups.get(id) || id;
@@ -2155,7 +2158,7 @@ window.__ModuleLoader__.load({
           if (!reviews.some((id) => redos.get(id).swaps)) continue;
           // A review that only reads what another one says about the same thing comes after it.
           const first = reviews.filter((id) => { const up = above(id); return !reviews.some((x) => x !== id && up.has(x)); });
-          if (first.length && (single || !entangled(store.get(), all, src))) {
+          if (first.length && !entangled(store.get(), all, src, alone)) {
             const group = { src, firsts: new Map() };
             group.settled = new Promise((resolve) => { group.settle = resolve; });
             const together = { groups: new Map(kept.groups), after: kept.after };
@@ -2194,7 +2197,8 @@ window.__ModuleLoader__.load({
             const limit = redoLimit(all.get(id).node.params || {});
             return [id, { limit, left: works(id) ? limit : 0, src: sourceAbove(id), swaps: maySwap(store.get(), all, id, acts.get(id)) }];
           }));
-          const { groups, after } = sharing(all, acts, upsOf, redos, targets.length === 1 && [...acts.keys()].filter((id) => works(id) && isReview(all.get(id).node)).length === 1);
+          const judges = [...acts.keys()].filter((id) => works(id) && isReview(all.get(id).node));
+          const { groups, after } = sharing(all, acts, upsOf, redos, targets.length === 1 && judges.length === 1 ? judges[0] : null);
 
           const memo = new Map();
           const held = new Set(); // waits for a decision above it
