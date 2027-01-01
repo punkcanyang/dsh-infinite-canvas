@@ -401,3 +401,22 @@ test('a canvas from someone else cannot make the browser open other sites', () =
   assert.deepEqual([doc.notes[1].outputs, doc.notes[1].status, doc.notes[1].params.prompt], [{}, 'idle', 'see https://example.com'])
   assert.deepEqual(doc.notes[2].outputs.image.urls, [own])
 })
+
+test('a kept video is announced as a new one when a model feeding it runs again', () => {
+  const job = { rid: 'vrequest1', id: 'job1', sig: 'x' }
+  const c = make([{ id: 'i', type: 'image', params: { prompt: 'x' } }, { id: 'v', type: 'video', status: 'interrupted', job, params: { prompt: 'x' } }], [['i', 'image', 'v', 'frame']], () => json({}))
+  const all = c.engine.costOf(['i', 'v'], true)
+  assert.deepEqual([all.videos, all.remade, all.replace], [1, 1, 0])
+  c.engine.update('i', { status: 'done' })
+  const one = c.engine.costOf(['v'], false)
+  assert.deepEqual([one.videos, one.remade, one.replace], [0, 0, 1])
+})
+
+test('every text key exists in both languages', () => {
+  const src = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const at = (lang) => { const m = new RegExp(`\\n\\s+['"]?${lang}['"]?: \\{`).exec(src); let i = src.indexOf('{', m.index); const from = i; let depth = 0; let q = null; for (; i < src.length; i += 1) { const ch = src[i]; if (q) { if (ch === '\\\\') i += 1; else if (ch === q) q = null } else if (ch === "'" || ch === '"' || ch === '`') q = ch; else if (ch === '{') depth += 1; else if (ch === '}') { depth -= 1; if (!depth) break } } return Object.keys(new Function('return ' + src.slice(from, i + 1))()) }
+  const [zh, en] = [at('zh'), at('en')].map((keys) => keys.sort())
+  assert.deepEqual(zh, en)
+  for (const [, key] of src.matchAll(/\bt\('([\w.]+)'\)/g)) assert.ok(zh.includes(key), key)
+  for (const [, key] of src.matchAll(/\btf\(t, '([\w.]+)'/g)) assert.ok(zh.includes(key), key)
+})

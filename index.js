@@ -535,10 +535,10 @@ export function apply(ctx, config = {}) {
         await writeLedger(rid, { state: 'creating', model: body.model })
         let job
         try { job = await requestVideo(body) } catch (error) {
-          // No job exists if the gateway refused (4xx), could not be reached, or was never asked. Anything else may have been billed.
+          // No job exists if the gateway refused, could not be reached, or was never asked. A timeout or a cut connection may have been billed.
           const { upstream: answer, status, code } = error || {}
           const reached = error && error.cause && error.cause.code
-          const refused = answer ? answer >= 400 && answer < 500 && answer !== 408
+          const refused = answer ? ![408, 502, 504, 520, 522, 524].includes(answer)
             : code !== 'uncertain' && (status || code || ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(reached))
           if (!refused) throw Object.assign(new Error(String((error && error.message) || error)), { status: 409, code: 'uncertain' })
           await fsp.rm(ledgerFile(rid), { force: true }).catch(() => {})

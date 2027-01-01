@@ -241,9 +241,9 @@ window.__ModuleLoader__.load({
         importInvalid: '不是有效的画布文件', justNow: '刚刚', minutesAgo: '{n} 分钟前', hoursAgo: '{n} 小时前', daysAgo: '{n} 天前',
         'st.manual': '待人工', 'st.interrupted': '已中断',
         unparseable: '模型的回答读不懂，没有替你做决定', reviewUnparseable: '审核模型的回答读不懂，没有打分，也不会触发重做',
-        reviewIncomplete: '必过项没有得到评分，需要你来判断', modelSaid: '模型原话', unratedItems: '未评：{items}', notRated: '未评',
+        reviewIncomplete: '必过项没有得到评分，需要你来判断', modelSaid: '模型原话：{raw}', unratedItems: '未评：{items}', notRated: '未评',
         reviewAgain: '再审一次', markPass: '算通过', markFail: '算不通过', pickOne: '请选一个分支：', decidedByHand: '人工决定',
-        resolved: '已按你的决定放行，可以继续运行下游节点', optionsChanged: '分支选项已经改过，请重新运行这个节点',
+        resolved: '已记录你的决定，可以继续运行下游节点', jobGone: '上游已经查不到这支视频。再次运行会重新生成一支', afterRun: '等这次运行结束后再操作', optionsChanged: '分支选项已经改过，请重新运行这个节点',
         slotWait: '排队中（同时运行数已满）', interruptedPartial: '已中断，内容不完整，不会传给下游',
         jobWaiting: '正在等上游生成', jobKept: '这支视频可能还在上游生成，任务已保留', stopWaiting: '停止等待', resumeJob: '继续查询',
         discardJob: '放弃任务', discardSure: '确定放弃？取不回来', stoppedWaiting: '已停止等待',
@@ -251,7 +251,7 @@ window.__ModuleLoader__.load({
         jobUncertain: '不确定上游是否已经开始生成（可能已计费），请到模型平台确认后再重跑：{msg}', jobNotSaved: '画布存不了盘，为了不丢视频任务，这次没有发送请求',
         redoPending: '重做的视频还没取回。取回后请再审一次',
         confirmTitle: '要运行吗？', confirmNodes: '最多运行 {n} 个模型节点：{list}', confirmVideos: '新生成视频 {n} 支', confirmRedos: '审核不通过时，最多再重做 {n} 支视频',
-        confirmAdopt: '接着取回 {n} 支已在生成的视频', confirmReplace: '{n} 支视频还没取回：提示词没变就接着取回，变了会另外生成一支，旧的不再跟踪', confirmGo: '运行', listSep: '、',
+        confirmAdopt: '接着取回 {n} 支已在生成的视频', confirmReplace: '{n} 支视频还没取回：提示词、首帧、模型等都没变就接着取回，变了会另外生成，旧的不再跟踪', confirmRemake: '其中 {n} 支会取代还没取回的旧任务：上游要重跑，提示词或首帧多半会变', confirmGo: '运行', listSep: '、',
       },
       en: {
         panel: 'Infinite canvas',
@@ -316,9 +316,9 @@ window.__ModuleLoader__.load({
         importInvalid: 'Not a valid canvas file', justNow: 'just now', minutesAgo: '{n} min ago', hoursAgo: '{n} h ago', daysAgo: '{n} d ago',
         'st.manual': 'Needs you', 'st.interrupted': 'Interrupted',
         unparseable: 'The model\'s reply could not be read, so no branch was chosen', reviewUnparseable: 'The reviewer\'s reply could not be read. Nothing was scored and no redo was started',
-        reviewIncomplete: 'A must-pass item was not rated, so this one is yours to judge', modelSaid: 'Model said', unratedItems: 'Not rated: {items}', notRated: 'not rated',
+        reviewIncomplete: 'A must-pass item was not rated, so this one is yours to judge', modelSaid: 'Model said: {raw}', unratedItems: 'Not rated: {items}', notRated: 'not rated',
         reviewAgain: 'Review again', markPass: 'Accept', markFail: 'Reject', pickOne: 'Pick a branch:', decidedByHand: 'Decided by hand',
-        resolved: 'Decision saved. You can run the nodes after this one', optionsChanged: 'The branches have changed. Run this node again',
+        resolved: 'Decision saved. You can run the nodes after this one', jobGone: 'The gateway no longer knows this video. Running again makes a new one', afterRun: 'Available when this run ends', optionsChanged: 'The branches have changed. Run this node again',
         slotWait: 'Waiting for a free slot', interruptedPartial: 'Interrupted. This text is incomplete and is not passed on',
         jobWaiting: 'Waiting for the video', jobKept: 'This video may still be generating. Its job is kept', stopWaiting: 'Stop waiting', resumeJob: 'Keep checking',
         discardJob: 'Discard job', discardSure: 'Discard for good?', stoppedWaiting: 'Stopped waiting',
@@ -326,7 +326,7 @@ window.__ModuleLoader__.load({
         jobUncertain: 'The video may have been created and billed; check with your provider before running again: {msg}', jobNotSaved: 'The canvas could not be saved, so the video was not requested: its job would have been lost on a reload',
         redoPending: 'The regenerated video has not arrived yet. Review again once it has',
         confirmTitle: 'Run this?', confirmNodes: 'Up to {n} model nodes: {list}', confirmVideos: 'New videos: {n}', confirmRedos: 'Extra videos if a review fails: up to {n}',
-        confirmAdopt: 'Videos already generating that will be picked up: {n}', confirmReplace: 'Videos not picked up yet: {n}. An unchanged prompt picks them up; a changed one makes a new video and stops tracking the old one', confirmGo: 'Run', listSep: ', ',
+        confirmAdopt: 'Videos already generating that will be picked up: {n}', confirmReplace: 'Videos not picked up yet: {n}. They are picked up if the prompt, first frame and settings are unchanged; otherwise a new video is made and the old one is no longer tracked', confirmRemake: 'Of these, {n} will probably replace a video not picked up yet, because the nodes feeding it run again', confirmGo: 'Run', listSep: ', ',
       },
     };
 
@@ -574,7 +574,7 @@ window.__ModuleLoader__.load({
 .dic-pill.st-done{color:var(--dsw-alias-state-success-primary)}
 .dic-pill.st-error{color:var(--dsw-alias-state-error-primary)}
 .dic-pill.st-running,.dic-pill.st-queued{color:var(--dsw-alias-brand-primary)}
-.dic-pill.st-manual,.dic-pill.st-interrupted{color:#d97706}
+.dic-pill.st-manual,.dic-pill.st-interrupted{color:color-mix(in srgb,#d97706 60%,var(--dsw-alias-label-primary))}
 .dic-head-spacer{margin-left:auto}
 .dic-callout{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-radius:8px;border:1px solid #d97706;font-size:12px;line-height:1.5}
 .dic-callout .dic-raw{max-height:96px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-secondary);user-select:text;-webkit-user-select:text}
@@ -597,6 +597,7 @@ window.__ModuleLoader__.load({
 .dic-dot.dic-hollow{background:var(--dsw-alias-bg-layer-1)!important;border-width:2px}
 .dic-note .dic-dot{right:-7px;top:50%;border-color:var(--dsw-alias-bg-base)}
 .dic-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:7px;padding:10px 12px 14px;cursor:auto}
+.dic-body>*{flex-shrink:0}
 .dic-field{display:flex;flex-direction:column;gap:3px}
 .dic-field.dic-inline{flex-direction:row;align-items:center;gap:6px}
 .dic-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
@@ -611,6 +612,8 @@ window.__ModuleLoader__.load({
 .dic-err{font-size:12px;color:var(--dsw-alias-state-error-primary);white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text}
 .dic-primary{height:26px;padding:0 10px;border:none;border-radius:7px;background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-label-primary-foreground,#fff);font:inherit;font-size:12px;font-weight:600;cursor:pointer}
 .dic-ghost{height:26px;padding:0 9px;border:1px solid var(--dsw-alias-border-l1);border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer}
+.dic-primary:disabled,.dic-ghost:disabled{opacity:.45;cursor:default}
+.dic-ghost.dic-pick{height:auto;min-height:26px;padding:4px 9px;text-align:left;white-space:normal;word-break:break-word}
 .dic-ghost:hover{background:var(--dsw-alias-bg-layer-2)}
 .dic-ghost.dic-rec{color:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary)}
 .dic-out{border-radius:8px;background:var(--dsw-alias-bg-layer-2);cursor:auto;min-height:44px}
@@ -1292,7 +1295,9 @@ window.__ModuleLoader__.load({
         const seen = new Set();
         const stack = [...targets];
         const counts = {};
-        const cost = { nodes: 0, counts, videos: 0, adopt: 0, replace: 0, redos: 0 };
+        const kept = [];
+        const willRun = new Set();
+        const cost = { nodes: 0, counts, videos: 0, adopt: 0, replace: 0, redos: 0, remade: 0 };
         while (stack.length) {
           const id = stack.pop();
           const node = byId.get(id);
@@ -1303,17 +1308,25 @@ window.__ModuleLoader__.load({
           const type = typeOf(node);
           if (!MODEL_TYPES.includes(type)) continue;
           cost.nodes += 1;
+          willRun.add(id);
           counts[type] = (counts[type] || 0) + 1;
           if (type === 'video') {
             if (!liveJob(node)) cost.videos += 1;
             else if (!fresh && !targetSet.has(id)) cost.adopt += 1;
-            else cost.replace += 1;
+            else kept.push(id);
           }
           if (type === 'review') {
             const edge = d.edges.find((e) => e.to === id && e.toPort === 'video');
             const src = edge && byId.get(edge.from);
             if (src && typeOf(src) === 'video') cost.redos += redoLimit(node.params || {});
           }
+        }
+        // A kept video is only picked up when its inputs come out the same, which a model running again above it rarely does.
+        for (const id of kept) {
+          const above = new Set();
+          const look = [id];
+          while (look.length) { const x = look.pop(); for (const e of d.edges) if (e.to === x && seen.has(e.from) && !above.has(e.from)) { above.add(e.from); look.push(e.from); } }
+          if ([...above].some((x) => willRun.has(x))) { cost.videos += 1; cost.remade += 1; } else cost.replace += 1;
         }
         return cost.videos || cost.replace || cost.redos ? cost : null;
       }
@@ -1660,16 +1673,17 @@ window.__ModuleLoader__.load({
 
     /** Shown on a video node whose job is not finished: paid work the user must be able to reach. */
     function JobBar({ node, engine, running, t }) {
-      const [sure, setSure] = useState(false);
+      const [sure, setSure] = useState(0); // when the first click came; a double click must not confirm
       if (node.status === 'queued') return null;
+      const why = running ? t('afterRun') : undefined;
       if (node.status === 'running') {
         return h('div', { className: 'dic-row' }, h('button', { type: 'button', className: 'dic-ghost', onClick: () => engine.stopWaiting(node.id) }, t('stopWaiting')));
       }
       return h('div', { className: 'dic-callout' },
-        h('span', null, t('jobKept')),
+        h('span', null, t(node.job.gone ? 'jobGone' : 'jobKept')),
         h('div', { className: 'dic-row' },
-          h('button', { type: 'button', className: 'dic-primary', disabled: running, onClick: () => engine.resumeJob(node.id) }, t('resumeJob')),
-          h('button', { type: 'button', className: 'dic-ghost' + (sure ? ' dic-danger-text' : ''), disabled: running, onBlur: () => setSure(false), onClick: () => (sure ? engine.discardJob(node.id) : setSure(true)) }, t(sure ? 'discardSure' : 'discardJob'))));
+          h('button', { type: 'button', className: 'dic-primary', disabled: running, title: why, onClick: () => engine.resumeJob(node.id) }, t('resumeJob')),
+          h('button', { type: 'button', className: 'dic-ghost' + (sure ? ' dic-danger-text' : ''), disabled: running, title: why, onBlur: () => setSure(0), onClick: () => { if (!sure) setSure(Date.now()); else if (Date.now() - sure > 600) engine.discardJob(node.id); } }, t(sure ? 'discardSure' : 'discardJob'))));
     }
 
     /** Shown when a model's answer could not be used and a person has to decide. */
@@ -1678,38 +1692,61 @@ window.__ModuleLoader__.load({
       const r = outs.__review;
       const pending = outs.__pending;
       const raw = r ? r.raw : pending && pending.raw;
-      const btn = (key, label, onClick, primary) => h('button', { key, type: 'button', className: primary ? 'dic-primary' : 'dic-ghost', disabled: running, onClick }, label);
+      const btn = (key, label, act, look) => h('button', {
+        key, type: 'button', className: look || 'dic-ghost', disabled: running, title: running ? t('afterRun') : undefined,
+        // The button goes away with the question, so keyboard focus moves to the canvas.
+        onClick: (e) => { const root = e.currentTarget.closest('.dic-root'); act(); if (root) root.focus(); },
+      }, label);
       return h('div', { className: 'dic-callout' },
         h('b', null, r ? t(r.code === 'incomplete' ? 'reviewIncomplete' : 'reviewUnparseable') : t('unparseable')),
-        raw ? h('div', { className: 'dic-raw dic-scroll' }, `${t('modelSaid')}：${raw}`) : null,
+        raw ? h('div', { className: 'dic-raw dic-scroll' }, tf(t, 'modelSaid', { raw })) : null,
         r ? h('div', { className: 'dic-row' },
-          btn('again', t('reviewAgain'), () => engine.askNode(node.id), true),
+          btn('again', t('reviewAgain'), () => engine.askNode(node.id), 'dic-primary'),
           btn('pass', t('markPass'), () => engine.resolveReview(node.id, true)),
           btn('fail', t('markFail'), () => engine.resolveReview(node.id, false))) : null,
         pending ? h('div', { className: 'dic-row' }, h('span', null, t('pickOne')),
-          pending.options.map((o, i) => btn(i, o, () => engine.resolveDecision(node.id, i)))) : null);
+          pending.options.map((o, i) => btn(i, o, () => engine.resolveDecision(node.id, i), 'dic-ghost dic-pick'))) : null);
     }
 
     function ConfirmRun({ ask, engine, t }) {
       const ref = useRef(null);
-      useEffect(() => { if (ref.current) ref.current.focus(); }, []);
+      const opened = useRef(Date.now());
+      useEffect(() => {
+        const before = document.activeElement;
+        const veil = ref.current.parentElement;
+        const behind = [...veil.parentElement.children].filter((el) => el !== veil && !el.inert);
+        for (const el of behind) el.inert = true; // nothing behind the question can be edited while it is open
+        ref.current.focus();
+        return () => {
+          for (const el of behind) el.inert = false;
+          const root = veil.parentElement || document.querySelector('.dic-root');
+          const back = before && before.isConnected && before !== document.body ? before : root;
+          if (back) back.focus({ preventScroll: true });
+        };
+      }, []);
       const { cost } = ask;
       const stop = (e) => e.stopPropagation();
       const list = MODEL_TYPES.filter((type) => cost.counts[type]).map((type) => `${t('mod.' + type)} ${cost.counts[type]}`).join(t('listSep'));
       const row = (key, n) => (n ? h('li', { key }, tf(t, key, { n })) : null);
-      return h('div', { className: 'dic-veil', onPointerDown: (e) => { stop(e); if (e.target === e.currentTarget) engine.answer(false); }, onDoubleClick: stop, onWheel: stop },
+      return h('div', { className: 'dic-veil', onPointerDown: (e) => { stop(e); if (e.target === e.currentTarget && Date.now() - opened.current > 500) engine.answer(false); }, onDoubleClick: stop, onWheel: stop },
         h('div', {
-          ref, className: 'dic-dialog', role: 'alertdialog', 'aria-modal': true, 'aria-label': t('confirmTitle'), tabIndex: -1,
+          ref, className: 'dic-dialog', role: 'alertdialog', 'aria-modal': true, 'aria-label': t('confirmTitle'), 'aria-describedby': 'dic-confirm-cost', tabIndex: -1,
           onKeyDown: (e) => {
             e.stopPropagation();
             if (e.key === 'Escape') engine.answer(false);
+            else if (e.key === 'Tab') {
+              const all = [...e.currentTarget.querySelectorAll('button')];
+              const at = all.indexOf(document.activeElement);
+              e.preventDefault();
+              all[(at < 0 ? (e.shiftKey ? all.length - 1 : 0) : at + (e.shiftKey ? -1 : 1) + all.length) % all.length].focus();
+            }
             else if (e.key === 'Enter' && e.target === e.currentTarget && !e.repeat && !e.metaKey && !e.ctrlKey) engine.answer(true);
           },
         },
         h('strong', null, t('confirmTitle')),
-        h('ul', null,
+        h('ul', { id: 'dic-confirm-cost' },
           h('li', null, tf(t, 'confirmNodes', { n: cost.nodes, list })),
-          row('confirmVideos', cost.videos), row('confirmRedos', cost.redos), row('confirmAdopt', cost.adopt), row('confirmReplace', cost.replace)),
+          row('confirmVideos', cost.videos), row('confirmRemake', cost.remade), row('confirmRedos', cost.redos), row('confirmAdopt', cost.adopt), row('confirmReplace', cost.replace)),
         h('div', { className: 'dic-row', style: { justifyContent: 'flex-end' } },
           h('button', { type: 'button', className: 'dic-ghost', onClick: () => engine.answer(false) }, t('cancel')),
           h('button', { type: 'button', className: 'dic-primary', onClick: () => engine.answer(true) }, t('confirmGo')))));
@@ -1722,6 +1759,7 @@ window.__ModuleLoader__.load({
       const outs = node.outputs || {};
       const mod = modOf(node);
       if (mod.source) return null;
+      if (outs.__pending) return null; // the question is shown instead
       const choice = outs.__choice;
       const blocks = [];
       if (choice && type === 'decision') {
@@ -1732,13 +1770,13 @@ window.__ModuleLoader__.load({
         const r = outs.__review;
         blocks.push(h('div', { key: 'review', className: 'dic-out' },
           h('div', { className: 'dic-row', style: { padding: '8px 8px 0' } },
-            h('span', { className: 'dic-choice', style: { margin: 0, background: r.verdict === 'manual' ? '#d97706' : r.pass ? '#16a34a' : '#dc2626' } }, r.verdict === 'manual' ? t('st.manual') : r.pass ? t('reviewPass') : t('reviewFail')),
+            h('span', { className: 'dic-choice', style: { margin: 0, background: r.verdict === 'manual' ? '#b45309' : r.pass ? '#16a34a' : '#dc2626' } }, r.verdict === 'manual' ? t('st.manual') : r.pass ? t('reviewPass') : t('reviewFail')),
             r.byHand ? h('span', { className: 'dic-meta' }, t('decidedByHand')) : null,
             h('span', { className: 'dic-big', style: { padding: 0, fontSize: 18 } }, r.score == null ? '–' : r.score),
             h('span', { className: 'dic-meta' }, `/ 100 · ${tf(t, 'threshold', { n: r.passScore })}`),
             r.history && r.history.length > 1 ? h('span', { className: 'dic-meta' }, ' · ' + r.history.filter((x) => x.score != null).map((x) => x.score).join(' → ')) : null),
-          r.mustFailed && r.mustFailed.length ? h('div', { className: 'dic-err', style: { padding: '4px 10px 0' } }, tf(t, 'mustFailed', { items: r.mustFailed.join('、') })) : null,
-          r.unrated && r.unrated.length && r.score != null ? h('div', { className: 'dic-meta', style: { padding: '4px 10px 0' } }, tf(t, 'unratedItems', { items: r.unrated.join('、') })) : null,
+          r.mustFailed && r.mustFailed.length ? h('div', { className: 'dic-err', style: { padding: '4px 10px 0' } }, tf(t, 'mustFailed', { items: r.mustFailed.join(t('listSep')) })) : null,
+          r.unrated && r.unrated.length && r.score != null ? h('div', { className: 'dic-meta', style: { padding: '4px 10px 0' } }, tf(t, 'unratedItems', { items: r.unrated.join(t('listSep')) })) : null,
           h('div', { className: 'dic-frames' }, (r.frames || []).map((f) => h('img', { key: f.url, src: f.url, title: `${f.time}s`, draggable: false, onClick: () => window.open(f.url, '_blank', 'noopener') }))),
           r.audio && r.audio.checked ? h(AudioSummary, { audio: r.audio, t }) : null,
           h('ul', { className: 'dic-criteria' }, (r.criteria || []).map((c, i) => h('li', { key: i, className: c.score == null ? 'dic-unrated' : c.score >= 6 ? 'dic-ok' : 'dic-bad' },
@@ -1906,7 +1944,7 @@ window.__ModuleLoader__.load({
         const onWheel = (e) => {
           const zoom = e.ctrlKey || e.metaKey;
           if (!zoom && e.target instanceof Element) {
-            if (e.target.closest('.dic-menu')) return;
+            if (e.target.closest('.dic-menu,.dic-veil')) return;
             let s = e.target.closest('textarea,.dic-scroll,select');
             while (s) {
               if (s.scrollHeight > s.clientHeight + 1) return;
