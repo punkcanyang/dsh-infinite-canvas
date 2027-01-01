@@ -228,7 +228,7 @@ window.__ModuleLoader__.load({
         'param.autoRetry': '不通过时自动重做', 'param.maxRetries': '最多重做次数', 'param.useFeedback': '把审核意见加进提示词',
         'ph.criteria': '画面清晰 | 2\n符合需求 | 3\n!不能有水印',
         reviewPass: '通过', reviewFail: '不通过', scoreOf: '{score} 分 / 通过线 {pass}', attemptOf: '第 {n} 次（共 {total} 次机会）',
-        threshold: '通过线 {n}', mustFailed: '必过项未通过：{items}', suggestions: '修改建议',
+        threshold: '通过线 {n}', mustFailed: '必过项未通过：{items}', suggestions: '修改建议：{text}',
         reviewing: '审核中（第 {n}/{total} 次）', reviewingOne: '审核中…', redoing: '未通过，重做中（{n}/{total}）',
         needVideo: '请连接视频输入', needCriteria: '请至少写一条评分标准', cannotRedo: '视频输入不是来自视频生成节点，无法自动重做',
         feedbackPrefix: '【上一版未通过审核，请在这一版修正以下问题】',
@@ -303,7 +303,7 @@ window.__ModuleLoader__.load({
         'param.autoRetry': 'Redo automatically on fail', 'param.maxRetries': 'Max redos', 'param.useFeedback': 'Add review notes to the prompt',
         'ph.criteria': 'Sharp image | 2\nMatches the brief | 3\n!No watermark',
         reviewPass: 'Pass', reviewFail: 'Fail', scoreOf: '{score} / pass at {pass}', attemptOf: 'attempt {n} of {total}',
-        threshold: 'pass at {n}', mustFailed: 'Must-pass items failed: {items}', suggestions: 'Suggested fix',
+        threshold: 'pass at {n}', mustFailed: 'Must-pass items failed: {items}', suggestions: 'Suggested fix: {text}',
         reviewing: 'Reviewing ({n}/{total})', reviewingOne: 'Reviewing…', redoing: 'Failed, regenerating ({n}/{total})',
         needVideo: 'Link a video input', needCriteria: 'Write at least one criterion', cannotRedo: 'The video does not come from a video generation node, so it cannot be redone',
         feedbackPrefix: '[The previous version failed review. Fix these issues in this version]',
@@ -612,9 +612,10 @@ window.__ModuleLoader__.load({
 .dic-err{font-size:12px;color:var(--dsw-alias-state-error-primary);white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text}
 .dic-primary{height:26px;padding:0 10px;border:none;border-radius:7px;background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-label-primary-foreground,#fff);font:inherit;font-size:12px;font-weight:600;cursor:pointer}
 .dic-ghost{height:26px;padding:0 9px;border:1px solid var(--dsw-alias-border-l1);border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer}
+.dic-dim{color:var(--dsw-alias-label-secondary)}
 .dic-primary:disabled,.dic-ghost:disabled{opacity:.45;cursor:default}
 .dic-ghost.dic-pick{height:auto;min-height:26px;padding:4px 9px;text-align:left;white-space:normal;word-break:break-word}
-.dic-ghost:hover{background:var(--dsw-alias-bg-layer-2)}
+.dic-ghost:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2)}
 .dic-ghost.dic-rec{color:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary)}
 .dic-out{border-radius:8px;background:var(--dsw-alias-bg-layer-2);cursor:auto;min-height:44px}
 .dic-out-text{padding:8px 10px;font-size:12.5px;line-height:1.55;white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text;cursor:text}
@@ -808,11 +809,11 @@ window.__ModuleLoader__.load({
         const audioLine = !a.checked ? '' : !a.hasAudio ? t('noAudioTrack')
           : [tf(t, 'audioLevels', { mean: a.meanVolume ?? '?', max: a.maxVolume ?? '?', silence: a.silenceSeconds ?? '?' }), a.transcript ? `${t('port.transcript')}：${a.transcript}` : ''].filter(Boolean).join('\n');
         const rows = r.criteria.map((c) => `${c.score == null ? '?' : c.score >= 6 ? '✓' : '✗'} ${c.must ? '[!] ' : ''}${c.text}（${c.score == null ? t('notRated') : `${c.score}/10`}）${c.comment ? `：${c.comment}` : ''}`);
-        return [head, audioLine, '', ...rows, r.summary ? `\n${r.summary}` : '', r.suggestions && !r.pass ? `\n${t('suggestions')}：${r.suggestions}` : ''].filter((x) => x !== '').join('\n');
+        return [head, audioLine, '', ...rows, r.summary ? `\n${r.summary}` : '', r.suggestions && !r.pass ? `\n${tf(t, 'suggestions', { text: r.suggestions })}` : ''].filter((x) => x !== '').join('\n');
       }
       const feedbackOf = (r) => [
         ...r.criteria.filter((c) => c.score != null && c.score < 6).map((c) => `- ${c.text}：${c.comment || `${c.score}/10`}`),
-        r.suggestions ? `${t('suggestions')}：${r.suggestions}` : '',
+        r.suggestions ? `${tf(t, 'suggestions', { text: r.suggestions })}` : '',
       ].filter(Boolean).join('\n');
 
       const branchOutputs = (options, input, index, reason) => {
@@ -1675,15 +1676,15 @@ window.__ModuleLoader__.load({
     function JobBar({ node, engine, running, t }) {
       const [sure, setSure] = useState(0); // when the first click came; a double click must not confirm
       if (node.status === 'queued') return null;
-      const why = running ? t('afterRun') : undefined;
       if (node.status === 'running') {
         return h('div', { className: 'dic-row' }, h('button', { type: 'button', className: 'dic-ghost', onClick: () => engine.stopWaiting(node.id) }, t('stopWaiting')));
       }
       return h('div', { className: 'dic-callout' },
         h('span', null, t(node.job.gone ? 'jobGone' : 'jobKept')),
+        running ? h('span', { className: 'dic-dim' }, t('afterRun')) : null,
         h('div', { className: 'dic-row' },
-          h('button', { type: 'button', className: 'dic-primary', disabled: running, title: why, onClick: () => engine.resumeJob(node.id) }, t('resumeJob')),
-          h('button', { type: 'button', className: 'dic-ghost' + (sure ? ' dic-danger-text' : ''), disabled: running, title: why, onBlur: () => setSure(0), onClick: () => { if (!sure) setSure(Date.now()); else if (Date.now() - sure > 600) engine.discardJob(node.id); } }, t(sure ? 'discardSure' : 'discardJob'))));
+          h('button', { type: 'button', className: 'dic-primary', disabled: running, onClick: () => engine.resumeJob(node.id) }, t('resumeJob')),
+          h('button', { type: 'button', className: 'dic-ghost' + (sure ? ' dic-danger-text' : ''), disabled: running, onBlur: () => setSure(0), onClick: () => { if (!sure) setSure(Date.now()); else if (Date.now() - sure > 600) engine.discardJob(node.id); } }, t(sure ? 'discardSure' : 'discardJob'))));
     }
 
     /** Shown when a model's answer could not be used and a person has to decide. */
@@ -1693,13 +1694,14 @@ window.__ModuleLoader__.load({
       const pending = outs.__pending;
       const raw = r ? r.raw : pending && pending.raw;
       const btn = (key, label, act, look) => h('button', {
-        key, type: 'button', className: look || 'dic-ghost', disabled: running, title: running ? t('afterRun') : undefined,
+        key, type: 'button', className: look || 'dic-ghost', disabled: running,
         // The button goes away with the question, so keyboard focus moves to the canvas.
         onClick: (e) => { const root = e.currentTarget.closest('.dic-root'); act(); if (root) root.focus(); },
       }, label);
       return h('div', { className: 'dic-callout' },
         h('b', null, r ? t(r.code === 'incomplete' ? 'reviewIncomplete' : 'reviewUnparseable') : t('unparseable')),
         raw ? h('div', { className: 'dic-raw dic-scroll' }, tf(t, 'modelSaid', { raw })) : null,
+        running ? h('span', { className: 'dic-dim' }, t('afterRun')) : null,
         r ? h('div', { className: 'dic-row' },
           btn('again', t('reviewAgain'), () => engine.askNode(node.id), 'dic-primary'),
           btn('pass', t('markPass'), () => engine.resolveReview(node.id, true)),
@@ -1710,7 +1712,6 @@ window.__ModuleLoader__.load({
 
     function ConfirmRun({ ask, engine, t }) {
       const ref = useRef(null);
-      const opened = useRef(Date.now());
       useEffect(() => {
         const before = document.activeElement;
         const veil = ref.current.parentElement;
@@ -1728,7 +1729,7 @@ window.__ModuleLoader__.load({
       const stop = (e) => e.stopPropagation();
       const list = MODEL_TYPES.filter((type) => cost.counts[type]).map((type) => `${t('mod.' + type)} ${cost.counts[type]}`).join(t('listSep'));
       const row = (key, n) => (n ? h('li', { key }, tf(t, key, { n })) : null);
-      return h('div', { className: 'dic-veil', onPointerDown: (e) => { stop(e); if (e.target === e.currentTarget && Date.now() - opened.current > 500) engine.answer(false); }, onDoubleClick: stop, onWheel: stop },
+      return h('div', { className: 'dic-veil', onPointerDown: stop, onMouseDown: (e) => { if (e.target === e.currentTarget) e.preventDefault(); }, onDoubleClick: stop, onWheel: stop },
         h('div', {
           ref, className: 'dic-dialog', role: 'alertdialog', 'aria-modal': true, 'aria-label': t('confirmTitle'), 'aria-describedby': 'dic-confirm-cost', tabIndex: -1,
           onKeyDown: (e) => {
@@ -1783,7 +1784,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'dic-crit-score', title: c.score == null ? t('notRated') : undefined }, c.score == null ? '?' : c.score),
             h('span', null, h('b', null, (c.must ? '! ' : '') + c.text), c.comment ? h('span', { className: 'dic-meta' }, ' — ' + c.comment) : null)))),
           r.summary ? h('div', { className: 'dic-out-text' }, r.summary) : null,
-          !r.pass && r.suggestions ? h('div', { className: 'dic-out-text' }, h('b', null, t('suggestions') + '：'), r.suggestions) : null,
+          !r.pass && r.suggestions ? h('div', { className: 'dic-out-text' }, tf(t, 'suggestions', { text: r.suggestions })) : null,
           (r.history || []).filter((x) => x.error).map((x, i) => h('div', { key: 'e' + i, className: 'dic-err', style: { padding: '0 10px 8px' } }, x.error))));
         const v = outs.pass && !isSkip(outs.pass) ? outs.pass : isSkip(outs.fail) && r.video ? r.video : outs.fail;
         if (v && !isSkip(v)) blocks.push(h(ValueView, { key: 'video', value: v, t }));
