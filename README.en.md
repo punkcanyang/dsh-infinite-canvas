@@ -1,0 +1,148 @@
+<p align="center">
+  <img src="assets/readme/hero-en.jpg" width="100%" alt="Infinite Canvas: one brief in; copy, images, voice-over and a reviewed video out. On the right, a video node and a video review that scored 86">
+</p>
+
+<p align="center"><a href="README.md">简体中文</a> · English</p>
+
+Infinite Canvas is a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh). Put nodes on a canvas, connect them, press Run workflow once, and text, image, video and speech models hand work to each other in order. Finished videos are sampled, listened to and scored line by line. If one falls short, it can be made again with the reviewer's notes.
+
+## One canvas, one finished short
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/overview-dark-en.jpg">
+  <img src="assets/readme/overview-light-en.jpg" width="100%" alt="The full canvas for a coffee shop's product video: a sticky note feeds text, decision and rerank nodes, which produce a video, an image, a voice-over and a post">
+</picture>
+
+This canvas was run for real. The demo text is in Traditional Chinese; the yellow note asks for an 8-second video about a coffee shop's new drink.
+
+1. A text node turns the brief into a video prompt, a video node makes the clip, and a review node checks picture and sound. It scored 86.
+2. A decision node chooses between "fresh summer" and "warm and cosy". Only the chosen key visual is generated.
+3. A rerank node picks the best of five taglines. That line becomes a voice-over script, then speech, then a draft post.
+
+## Videos get reviewed
+
+<img src="assets/readme/review-en.jpg" width="100%" alt="The video review node: criteria, sound check and redo settings on the left; eight sampled frames, loudness figures and per-criterion comments on the right">
+
+Write one criterion per line. `|` sets its weight, and a leading `!` makes it a must-pass. The node samples up to 24 frames, measures loudness and silence, transcribes speech, and asks a vision model to score each line.
+
+A failed video can be redone automatically, up to a limit you set (five at most), with the review notes added to the prompt. Pass and Fail are separate outputs, so each can lead somewhere different.
+
+## The road not taken costs nothing
+
+<img src="assets/readme/decision-en.jpg" width="100%" alt="A decision node picks one branch and the image node above produces a picture; the image node on the other branch is greyed out and marked Skipped">
+
+A decision node asks a model to pick one of your options. A condition node follows a rule to True or False. Everything on the other branch turns grey, reads Skipped, and never calls a model.
+
+## Video is expensive, so it asks first
+
+<img src="assets/readme/safety-en.jpg" width="100%" alt="Three states: the confirmation before a run, the buttons shown when a review can't be read, and a video job kept after stopping">
+
+- Before a run, you see how many model nodes will run, how many videos will be made, and how many more a failed review could add. It only asks when video is involved; text and images run straight away.
+- If a model's answer can't be read, nothing is scored and nothing is redone. The node shows what the model said and waits for you.
+- A video job is written to disk before the request goes out. After a page reload, a stop or a dsh restart, Keep checking picks up the same video.
+
+## Install
+
+You need dsh 0.4 or later and an OpenAI-compatible model gateway. Video review also needs `ffmpeg` and `ffprobe`.
+
+```bash
+dsh plugin --profile web add github:punkcanyang/dsh-infinite-canvas
+```
+
+Restart `dsh web`, and Infinite canvas appears in the left sidebar.
+
+For a first try, double-click an empty spot to add a note and write a one-line brief. Add a Text generation node, drag from the dot on the note's right edge to the node's Prompt port, and press Run workflow.
+
+## Connect your models
+
+By default the plugin talks to a local Magpie gateway at `http://127.0.0.1:3425` and reads its key from the `MAGPIE_GATEWAY_KEY` environment variable. To use another gateway, add this to `~/.dsh/profiles/web/cordis.patch.yml` and restart dsh:
+
+```yaml
+- id: infinite-canvas
+  name: '@local/infinite-canvas'
+  config:
+    baseURL: https://gateway.example.com
+    apiKeyEnv: MY_GATEWAY_KEY
+    limits:
+      image: 3
+```
+
+`apiKeyEnv` is the name of an environment variable. Don't put the key itself in this file.
+
+<details>
+<summary>All settings</summary>
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `baseURL` | `http://127.0.0.1:3425` | Gateway address, without `/v1` |
+| `apiKeyEnv` | none | Name of the environment variable holding the key. Required for a gateway on another machine, because the Magpie key is never sent to other addresses |
+| `limits.text` | `4` | Text requests running at once |
+| `limits.image` | `2` | Image requests running at once |
+| `limits.video` | `1` | Videos generating at once |
+| `mediaDir` / `boardsDir` / `jobsDir` | Folders of the same name in `~/.dsh/infinite-canvas/` | Where media, canvases and video jobs are stored |
+| `ffmpeg` / `ffprobe` | Found on `PATH` | Paths to the executables |
+
+Each limit can go up to 16.
+
+</details>
+
+<details>
+<summary>Gateway endpoints each node uses</summary>
+
+| Node | Endpoint |
+| --- | --- |
+| Model list | `GET /v1/models?kind=…` |
+| Text generation, decision, video review, audio understanding | `POST /v1/chat/completions` |
+| Image generation | `POST /v1/images/generations`, or `/v1/images/edits` with a reference image |
+| Video generation | `POST /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content` |
+| Speech synthesis | `POST /v1/audio/speech` |
+| Transcription | `POST /v1/audio/transcriptions` |
+| Embedding | `POST /v1/embeddings` |
+| Rerank | `POST /v1/rerank` |
+
+If your gateway lacks an endpoint, only the nodes that use it stop working.
+
+</details>
+
+## 14 kinds of node
+
+| Group | Nodes | What they do |
+| --- | --- | --- |
+| Input | Note, image asset, audio asset | Write text, upload pictures, upload or record sound |
+| Generate | Text, image, video, speech | Text can read images, images can use references, video can start from a given first frame |
+| Understand | Transcription, embedding, rerank, video review | Turn speech into text, compare meaning, sort by relevance, score videos |
+| Logic | Decision, condition, template | Let a model choose a branch, follow a rule, join several texts |
+
+Ports are coloured by type, and two ports that don't match won't connect. Write `{{input}}` in an instruction to insert what comes from upstream.
+
+Drag empty space to pan, use `⌘`/`Ctrl` + wheel to zoom, press `Delete` to remove the selected node or wire, and `Alt` + `←`/`→` to switch tabs. Closing a tab doesn't delete the canvas; it stays in the Library.
+
+## Data and security
+
+Canvases, media and video jobs are stored on your machine in `~/.dsh/infinite-canvas/`. When a node runs, its prompts, images, sampled frames and audio go to the gateway you configured, which passes them to the model provider. The plugin has no analytics and contacts no other service, with one exception: if the gateway returns an image as a URL, the plugin downloads it from there.
+
+- Keys are read only on the dsh server. They never reach the web page or a canvas file.
+- Every endpoint sits behind dsh's login, and writes also have to come from the same origin.
+- Apart from the gateway itself, image downloads refuse addresses on your local network and anything that isn't an image.
+- Opening a canvas file from someone else strips media links that point to outside sites.
+
+A canvas file contains your prompts and results, so look through it before you share one. Please report security problems [privately](https://github.com/punkcanyang/dsh-infinite-canvas/security/advisories/new) and not in a public issue.
+
+## Current limits
+
+- The built-in free voice is macOS `say`. On other systems, pick a speech model from your gateway.
+- Don't edit one canvas in two windows at once. The later save overwrites the earlier one.
+- If the gateway times out while a video is being requested, there is no way to tell whether it accepted the job. The node says so; check the gateway before running again.
+- Review scores come from a model. Watch anything you plan to publish yourself.
+
+## Development
+
+There are no dependencies and no build step: `index.js` is the server half and `client.js` is the interface. The tests use a fake gateway and cost nothing.
+
+```bash
+npm test
+```
+
+## Licence
+
+[MIT](LICENSE)

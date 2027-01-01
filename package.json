@@ -3,21 +3,40 @@
   "version": "2.5.0",
   "private": true,
   "description": "A node-based workflow canvas: typed ports, branching, and modules for text, image, video, video review, speech, transcription, embeddings, rerank, and decisions.",
+  "license": "MIT",
+  "homepage": "https://github.com/punkcanyang/dsh-infinite-canvas#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/punkcanyang/dsh-infinite-canvas.git"
+  },
+  "bugs": "https://github.com/punkcanyang/dsh-infinite-canvas/issues",
   "type": "module",
-  "scripts": { "test": "node --test test/*.test.mjs" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["index.js", "client.js", "cordis.patch.yml", "locale/*.json", "icon.svg"],
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
+  ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   }
 }
