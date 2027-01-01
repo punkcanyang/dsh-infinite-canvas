@@ -909,6 +909,57 @@ test('a refused redo is not taken for one that is on its way because of an older
   assert.equal(c.calls.length, 0)
 })
 
+const keptJob = async (o, c, prompt = 'y') => { // ask for a video with another prompt and stop waiting for it
+  o.ready = false
+  c.engine.setParams('v', { prompt })
+  const run = c.engine.runNode('v')
+  await until(() => c.get('v').job?.id)
+  c.engine.stop()
+  await run
+  o.ready = true
+}
+const reopen = (c, route) => { const file = JSON.parse(JSON.stringify(c.store.get())); const d = make([], [], route); d.store.set(T.normalizeDoc(file)); return d }
+
+test('a redo that gives up an older kept job says so beforehand', async () => {
+  const [o, route] = videoOnly({ review: () => FAIL })
+  const c = make([aVideo('v'), reviewOf('a', { autoRetry: true, maxRetries: 1 }), reviewOf('b', { autoRetry: true, maxRetries: 1 })], [['v', 'video', 'a', 'video'], ['v', 'video', 'b', 'video']], route)
+  await c.engine.runNode('v')
+  await keptJob(o, c)
+  c.engine.setParams('v', { prompt: 'v' })
+  const cost = c.engine.costOf(['v', 'a', 'b'], false)
+  assert.deepEqual([cost.videos, cost.remade, cost.redos, cost.adopt], [0, 1, 2, 0])
+})
+
+test('a redo the gateway has forgotten is not waited for', async () => {
+  const [, route] = videoOnly({ review: () => FAIL })
+  const c = make([aVideo('v'), reviewOf('r', { autoRetry: true, maxRetries: 1 })], [['v', 'video', 'r', 'video']], (p, body) => (p === '/video/job2' ? json({ error: 'not found' }, 404) : route(p, body)))
+  for (let i = 0; i < 3; i += 1) await c.engine.runChanged()
+  assert.deepEqual([c.get('r').status, c.get('v').outputs.video.url, pendingOf(c)], ['done', '/m/1.mp4', 0])
+  c.calls.length = 0
+  await c.engine.runChanged()
+  assert.equal(c.calls.length, 0)
+})
+
+test('reopening fetches the video that was being waited for, not one that was set aside', async () => {
+  const [o, route] = videoOnly({ at: MEDIA })
+  const c = make([aVideo('v')], [], route)
+  await c.engine.runNode('v')
+  await keptJob(o, c)
+  c.engine.setParams('v', { prompt: 'z' })
+  let d = reopen(c, route)
+  d.engine.recover()
+  await tick(30)
+  assert.deepEqual([d.get('v').outputs.video.url, d.get('v').job.id], [`${MEDIA}1.mp4`, 'job2'])
+  // The page closed while the video was being made, with the prompt edited since.
+  c.engine.setParams('v', { prompt: 'y' })
+  c.engine.update('v', { status: 'running' })
+  c.engine.setParams('v', { prompt: 'z' })
+  d = reopen(c, route)
+  d.engine.recover()
+  await until(() => !d.get('v').job)
+  assert.equal(d.get('v').outputs.video.url, `${MEDIA}2.mp4`)
+})
+
 test('a refused redo leaves a video without a chosen model current', async () => {
   const [o, route] = videoOnly({ at: MEDIA, review: () => FAIL })
   const c = make([{ id: 'v', type: 'video', status: 'done', params: { prompt: 'x' }, outputs: { video: { type: 'video', url: `${MEDIA}0.mp4` } } }, reviewOf('r', { autoRetry: true, maxRetries: 1 })], [['v', 'video', 'r', 'video']], route)

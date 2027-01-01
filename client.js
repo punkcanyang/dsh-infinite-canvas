@@ -254,7 +254,7 @@ window.__ModuleLoader__.load({
         jobUncertain: '不确定上游是否已经开始生成（可能已计费），请到模型平台确认后再重跑：{msg}', jobNotSaved: '画布存不了盘，为了不丢视频任务，这次没有发送请求',
         redoPending: '重做的视频还没取回。取回后请再审一次',
         confirmTitle: '要运行吗？', confirmNodes: '最多运行 {n} 个模型节点：{list}', confirmVideos: '新生成视频 {n} 支', confirmRedos: '审核不通过时，最多再重做 {n} 支视频',
-        confirmAdopt: '接着取回 {n} 支已在生成的视频', confirmMaybe: '其中 {n} 支只在上游结果有变时才会重新生成', confirmRemake: '其中 {n} 支会取代还没取回的旧任务：提示词、首帧或设置变了，或上游要重跑', confirmGo: '运行', listSep: '、',
+        confirmAdopt: '接着取回 {n} 支已在生成的视频', confirmMaybe: '其中 {n} 支只在上游结果有变时才会重新生成', confirmRemake: '会放弃 {n} 支还没取回的旧视频：提示词、首帧或设置变了，或者要重跑、重做', confirmGo: '运行', listSep: '、',
       },
       en: {
         panel: 'Infinite canvas',
@@ -332,7 +332,7 @@ window.__ModuleLoader__.load({
         jobUncertain: 'The video may have been created and billed; check with your provider before running again: {msg}', jobNotSaved: 'The canvas could not be saved, so the video was not requested: its job would have been lost on a reload',
         redoPending: 'The regenerated video has not arrived yet. Review again once it has',
         confirmTitle: 'Run this?', confirmNodes: 'Up to {n} model nodes: {list}', confirmVideos: 'New videos: {n}', confirmRedos: 'Extra videos if a review fails: up to {n}',
-        confirmAdopt: 'Videos already generating that will be picked up: {n}', confirmMaybe: '{n} of them only if what feeds them turns out different', confirmRemake: 'Of these, {n} will replace a video not picked up yet: its prompt, first frame or settings changed, or the nodes feeding it run again', confirmGo: 'Run', listSep: ', ',
+        confirmAdopt: 'Videos already generating that will be picked up: {n}', confirmMaybe: '{n} of them only if what feeds them turns out different', confirmRemake: 'Videos not picked up yet that will be given up: {n}. Their prompt, first frame or settings changed, or they are made again', confirmGo: 'Run', listSep: ', ',
       },
     };
 
@@ -1435,7 +1435,7 @@ window.__ModuleLoader__.load({
                 try { r = await runOne(src.id, signal); } finally { update(src.id, { feedback: null }); }
                 if (signal.aborted) throw abortError();
                 const after = find(src.id);
-                if (after && after.job && !(other && after.job.rid === other)) throw Object.assign(new Error(t('redoPending')), { pending: true });
+                if (liveJob(after) && !(other && after.job.rid === other)) throw Object.assign(new Error(t('redoPending')), { pending: true });
                 if (r !== 'ok' || !after || after.status !== 'done') {
                   // The version that was reviewed is still there, so the generator is not in error.
                   if (after && ready) update(src.id, { status: 'done', outputs: before.outputs, key: after.key || before.key, error: null, statusText: '', ranAt: before.ranAt });
@@ -1489,6 +1489,7 @@ window.__ModuleLoader__.load({
         const cost = { nodes: 0, counts, videos: 0, maybe: 0, adopt: 0, remade: 0, redos: 0 };
         // Whether anything above a node may give it different inputs. Rules and templates give the same answer to the same input.
         const redone = new Set([...acts].filter(([id, act]) => (act === 'run' || act === 'check') && typeOf(all.get(id).node) === 'review' && redoLimit(all.get(id).node.params || {})).map(([id]) => videoAbove(id)));
+        const replaced = new Set(); // videos whose redo would give up an older job
         const moved = new Map();
         const moves = (id) => {
           if (!moved.has(id)) {
@@ -1519,9 +1520,15 @@ window.__ModuleLoader__.load({
           if (type === 'review') {
             const edge = d.edges.find((e) => e.to === id && e.toPort === 'video');
             const src = edge && all.get(edge.from);
-            if (src && typeOf(src.node) === 'video') cost.redos += redoLimit(node.params || {});
+            if (src && typeOf(src.node) === 'video') {
+              const extra = redoLimit(node.params || {});
+              cost.redos += extra;
+              const act = acts.get(edge.from);
+              if (extra && liveJob(src.node) && act !== 'run' && act !== 'check') replaced.add(edge.from);
+            }
           }
         }
+        cost.remade += replaced.size; // an older job kept on a current video is dropped once a redo is accepted
         return cost.videos || cost.redos ? cost : null;
       }
 
@@ -1731,6 +1738,7 @@ window.__ModuleLoader__.load({
 
       /** After loading: whatever was under way is over, except videos, which are picked up again. */
       function recover() {
+        const open = new Set(store.get().notes.filter((n) => n.status === 'running').map((n) => n.id));
         store.set((d) => (d.notes.some((n) => n.status === 'running' || n.status === 'queued' || n.feedback)
           ? { ...d, notes: d.notes.map((n) => {
             const { feedback, streaming, was, wasError, ...rest } = n;
@@ -1742,7 +1750,12 @@ window.__ModuleLoader__.load({
           }) }
           : d));
         // A job left over from another request stays on its node; fetching it here would replace a result that is current.
-        const waiting = [...standing(store.get())].filter(([, info]) => liveJob(info.node) && !info.holds);
+        const waiting = [...standing(store.get())].filter(([, info]) => {
+          const job = liveJob(info.node);
+          if (!job || info.node.status === 'skipped') return false;
+          if (!job.sig || !hasResult(info.node) || job.sig === keyOf('video', withModels(info.node), info.inputs)) return true;
+          return open.has(info.node.id) && !info.holds;
+        });
         for (const [id] of waiting) resumeJob(id);
       }
 
@@ -2035,7 +2048,7 @@ window.__ModuleLoader__.load({
         h('strong', null, t('confirmTitle')),
         h('ul', { id: 'dic-confirm-cost' },
           h('li', null, tf(t, 'confirmNodes', { n: cost.nodes, list })),
-          row('confirmVideos', cost.videos), row('confirmMaybe', cost.maybe), row('confirmRemake', cost.remade), row('confirmRedos', cost.redos), row('confirmAdopt', cost.adopt)),
+          row('confirmVideos', cost.videos), row('confirmMaybe', cost.maybe), row('confirmRedos', cost.redos), row('confirmRemake', cost.remade), row('confirmAdopt', cost.adopt)),
         h('div', { className: 'dic-row', style: { justifyContent: 'flex-end' } },
           h('button', { type: 'button', className: 'dic-ghost', onClick: () => engine.answer(false) }, t('cancel')),
           h('button', { type: 'button', className: 'dic-primary', onClick: () => engine.answer(true) }, t('confirmGo')))));
