@@ -1,0 +1,809 @@
+/**
+ * Host half of the infinite canvas bundle.
+ *
+ * Serves /api/infinite-canvas: model discovery plus one endpoint per workflow
+ * module (text, decision, image, video, speech, transcription, embedding,
+ * rerank, upload). Model calls go to an OpenAI-compatible gateway (Magpie by
+ * default); generated and uploaded media are stored on disk and served back
+ * from /api/infinite-canvas/media/<name>.
+ */
+import { promises as fsp, createReadStream, createWriteStream } from 'node:fs'
+import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { randomUUID } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+
+export const inject = ['webServer']
+
+const PREFIX = '/api/infinite-canvas'
+const MIME = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
+  mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+  mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', ogg: 'audio/ogg', oga: 'audio/ogg', flac: 'audio/flac', aac: 'audio/aac', weba: 'audio/webm', aiff: 'audio/aiff',
+}
+const EXT_BY_MIME = Object.fromEntries(Object.entries(MIME).map(([ext, mime]) => [mime, ext]))
+const TTS_SUGGESTIONS = ['openai/gpt-4o-mini-tts', 'openai/tts-1', 'openai/tts-1-hd', 'groq/playai-tts']
+const AUDIO_CHAT_HINT = /omni|gemini|gpt-4o|audio|voice|mimo|qwen3-vl|kimi/i
+const ASR_HINT = /asr|stt|whisper|transcri/i
+
+function sendJson(res, status, body) {
+  if (res.headersSent) { if (!res.writableEnded) res.end(); return }
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(JSON.stringify(body))
+}
+
+async function readJson(req, limit) {
+  let size = 0
+  const chunks = []
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > limit) throw Object.assign(new Error('Request body too large'), { status: 413 })
+    chunks.push(chunk)
+  }
+  const raw = Buffer.concat(chunks).toString('utf8')
+  return raw ? JSON.parse(raw) : {}
+}
+
+function sniffExt(buf, contentType) {
+  if (buf.length > 4 && buf[0] === 0x89 && buf[1] === 0x50) return 'png'
+  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8) return 'jpg'
+  if (buf.length > 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'webp'
+  if (buf.length > 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE') return 'wav'
+  if (buf.length > 3 && buf.toString('ascii', 0, 3) === 'GIF') return 'gif'
+  if (buf.length > 3 && (buf.toString('ascii', 0, 3) === 'ID3' || (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0))) return 'mp3'
+  if (buf.length > 4 && buf.toString('ascii', 0, 4) === 'OggS') return 'ogg'
+  if (buf.length > 4 && buf.toString('ascii', 0, 4) === 'fLaC') return 'flac'
+  const mime = (contentType || '').split(';')[0].trim()
+  return EXT_BY_MIME[mime] || 'bin'
+}
+
+async function upstreamError(res) {
+  let message = `${res.status} ${res.statusText}`
+  try {
+    const body = await res.text()
+    try {
+      const j = JSON.parse(body)
+      message = (j.error && (j.error.message || j.error)) || j.message || message
+    } catch { if (body) message = body.slice(0, 500) }
+  } catch { /* keep status text */ }
+  return Object.assign(new Error(String(message)), { status: 502 })
+}
+
+function run(cmd, args, signal) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { signal, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) reject(Object.assign(new Error(`${cmd}: ${(stderr || error.message).toString().slice(0, 400)}`), { status: 500 }))
+      else resolve(stdout)
+    })
+  })
+}
+
+/** Like run(), but resolves with stderr too; ffmpeg reports filter statistics there. */
+function runCapture(cmd, args, signal) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { signal, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) reject(Object.assign(new Error(`${cmd}: ${(stderr || error.message).toString().slice(-400)}`), { status: 500 }))
+      else resolve({ stdout: String(stdout), stderr: String(stderr) })
+    })
+  })
+}
+
+function messageText(message) {
+  const c = message && message.content
+  if (typeof c === 'string') return c
+  if (Array.isArray(c)) return c.map((p) => (typeof p === 'string' ? p : p.text || '')).join('')
+  return ''
+}
+
+function parseChoice(text, options) {
+  const cleaned = String(text || '').replace(/```(?:json)?/gi, '').trim()
+  const match = cleaned.match(/\{[\s\S]*\}/)
+  if (match) {
+    try {
+      const j = JSON.parse(match[0])
+      let index = Number.isInteger(j.index) ? j.index : Number.parseInt(j.index, 10)
+      if (!(index >= 0 && index < options.length) && typeof j.choice === 'string') index = options.findIndex((o) => o === j.choice.trim())
+      if (index >= 0 && index < options.length) return { index, reason: String(j.reason || '') }
+    } catch { /* fall back to text search */ }
+  }
+  const lower = cleaned.toLowerCase()
+  const index = options.findIndex((o) => lower.includes(o.toLowerCase()))
+  return { index: index >= 0 ? index : 0, reason: cleaned.slice(0, 500), fallback: index < 0 }
+}
+
+export function apply(ctx, config = {}) {
+  const base = String(config.baseURL || 'http://127.0.0.1:3425').replace(/\/+$/, '')
+  const apiKey = config.apiKeyEnv ? process.env[config.apiKeyEnv] : process.env.MAGPIE_GATEWAY_KEY
+  const mediaDir = config.mediaDir || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'infinite-canvas', 'media')
+  const ffmpeg = config.ffmpeg || 'ffmpeg'
+  const downloads = new Map()
+  let modelCache
+  let voiceCache
+
+  const upstream = async (path, init = {}) => {
+    const headers = { ...(init.headers || {}) }
+    if (apiKey) headers.authorization = `Bearer ${apiKey}`
+    const res = await fetch(base + path, { ...init, headers })
+    if (!res.ok) throw await upstreamError(res)
+    return res
+  }
+  const postJson = (path, body, signal) => upstream(path, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal,
+  })
+
+  const mediaUrl = (name) => `${PREFIX}/media/${name}`
+  const newName = (ext) => `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}.${ext}`
+  const saveMedia = async (buf, ext) => {
+    await fsp.mkdir(mediaDir, { recursive: true })
+    const name = newName(ext)
+    await fsp.writeFile(join(mediaDir, name), buf)
+    return mediaUrl(name)
+  }
+  /** Resolve a media URL this plugin issued to its file path. */
+  const mediaPath = (url) => {
+    const m = /\/media\/([\w.-]+)$/.exec(String(url || ''))
+    if (!m || m[1].endsWith('.part')) throw Object.assign(new Error(`Not a canvas media URL: ${url}`), { status: 400 })
+    return join(mediaDir, m[1])
+  }
+  const readMedia = async (url) => {
+    const file = mediaPath(url)
+    const buf = await fsp.readFile(file)
+    const ext = file.split('.').pop().toLowerCase()
+    return { buf, ext, mime: MIME[ext] || 'application/octet-stream', file }
+  }
+  const dataUrl = async (url) => {
+    const { buf, mime } = await readMedia(url)
+    return `data:${mime};base64,${buf.toString('base64')}`
+  }
+
+  // ------------------------------------------------------------ models
+
+  async function localVoices() {
+    if (voiceCache) return voiceCache
+    try {
+      const out = await run('say', ['-v', '?'])
+      voiceCache = String(out).split('\n').map((line) => {
+        const m = /^(.+?)\s{2,}([a-z]{2}_[A-Z]{2})\s+#/.exec(line)
+        return m ? { id: m[1].trim(), lang: m[2] } : null
+      }).filter(Boolean)
+    } catch { voiceCache = [] }
+    return voiceCache
+  }
+
+  async function listModels() {
+    if (modelCache && Date.now() - modelCache.at < 60_000) return modelCache.value
+    const kinds = ['', 'image', 'video', 'embedding', 'rerank']
+    const lists = await Promise.all(kinds.map(async (k) => {
+      try {
+        const res = await upstream(`/v1/models${k ? `?kind=${k}` : ''}`)
+        const json = await res.json()
+        return Array.isArray(json.data) ? json.data : []
+      } catch (error) {
+        if (!k) throw error
+        return []
+      }
+    }))
+    const [all, image, video, embedding, rerank] = lists
+    const pick = (m) => ({ id: m.id, name: m.magpie_label || m.display_name || m.id })
+    const special = new Set([...image, ...video, ...embedding, ...rerank].map((m) => m.id))
+    const chat = all.filter((m) => {
+      if (special.has(m.id)) return false
+      const out = m.modalities && m.modalities.output
+      if (Array.isArray(out) && !out.includes('text')) return false
+      const ep = m.native_endpoints
+      return !Array.isArray(ep) || ep.includes('/v1/chat/completions')
+    })
+    const asr = chat.filter((m) => ASR_HINT.test(m.id))
+    const text = chat.filter((m) => !ASR_HINT.test(m.id))
+    const audioChat = text.filter((m) => {
+      const input = m.modalities && m.modalities.input
+      return (Array.isArray(input) && input.includes('audio')) || AUDIO_CHAT_HINT.test(m.id)
+    })
+    const tts = [
+      { id: 'local:say', name: 'macOS 本机语音 · say' },
+      ...all.filter((m) => /tts|speech/i.test(m.id)).map(pick),
+      ...TTS_SUGGESTIONS.map((id) => ({ id, name: `${id} · API` })),
+    ].filter((m, i, arr) => arr.findIndex((x) => x.id === m.id) === i)
+    const vision = text.filter((m) => {
+      const input = m.modalities && m.modalities.input
+      return (Array.isArray(input) && input.includes('image')) || /gemini|gpt-4o|gpt-[56]|claude|vl|glm-.*v|grok-4|kimi|omni|deepseek-flash/i.test(m.id)
+    })
+    const value = {
+      text: text.map(pick), vision: vision.map(pick), image: image.map(pick), video: video.map(pick),
+      embedding: embedding.map(pick), rerank: rerank.map(pick),
+      audio: audioChat.map(pick), asr: asr.map(pick), tts, voices: await localVoices(),
+    }
+    modelCache = { at: Date.now(), value }
+    return value
+  }
+
+  // ------------------------------------------------------------ text and decisions
+
+  async function buildUserContent(prompt, images) {
+    if (!Array.isArray(images) || !images.length) return String(prompt)
+    const parts = [{ type: 'text', text: String(prompt) }]
+    for (const url of images.slice(0, 8)) parts.push({ type: 'image_url', image_url: { url: await dataUrl(url) } })
+    return parts
+  }
+
+  async function generateText(req, res, body) {
+    if (!body.model || !body.prompt) return sendJson(res, 400, { error: 'model and prompt are required' })
+    const ac = new AbortController()
+    res.on('close', () => ac.abort())
+    const messages = []
+    if (body.system) messages.push({ role: 'system', content: String(body.system) })
+    messages.push({ role: 'user', content: await buildUserContent(body.prompt, body.images) })
+    const up = await postJson('/v1/chat/completions', { model: body.model, messages, stream: true }, ac.signal)
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' })
+    try {
+      for await (const chunk of up.body) res.write(chunk)
+    } catch (error) {
+      if (!ac.signal.aborted) res.write(`data: ${JSON.stringify({ error: { message: String(error.message || error) } })}\n\n`)
+    }
+    res.end()
+  }
+
+  async function decide(res, body) {
+    const options = (Array.isArray(body.options) ? body.options : []).map((o) => String(o).trim()).filter(Boolean)
+    if (!body.model || options.length < 2) return sendJson(res, 400, { error: 'model and at least two options are required' })
+    const system = [
+      'You are a routing step inside an automated workflow.',
+      'Read the input, answer the question by choosing exactly one option, and reply with JSON only:',
+      '{"index": <option number starting at 0>, "reason": "<one short sentence in the input\'s language>"}',
+    ].join('\n')
+    const user = [
+      `Question: ${body.question || 'Which option best fits the input?'}`,
+      'Options:',
+      ...options.map((o, i) => `${i}. ${o}`),
+      '',
+      'Input:',
+      String(body.input || '(empty)').slice(0, 20000),
+    ].join('\n')
+    const up = await postJson('/v1/chat/completions', {
+      model: body.model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+    })
+    const json = await up.json()
+    const text = messageText(json.choices && json.choices[0] && json.choices[0].message)
+    const choice = parseChoice(text, options)
+    sendJson(res, 200, { index: choice.index, label: options[choice.index], reason: choice.reason, raw: choice.fallback ? text : undefined })
+  }
+
+  // ------------------------------------------------------------ images and video
+
+  async function saveImageItems(items) {
+    const images = []
+    for (const item of items) {
+      let buf
+      let type
+      if (item.b64_json) {
+        buf = Buffer.from(item.b64_json, 'base64')
+      } else if (typeof item.url === 'string' && item.url.startsWith('data:')) {
+        const m = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(item.url)
+        if (m) { type = m[1]; buf = Buffer.from(decodeURIComponent(m[3]), m[2] ? 'base64' : 'utf8') }
+      } else if (typeof item.url === 'string') {
+        const r = await fetch(item.url)
+        if (!r.ok) throw await upstreamError(r)
+        type = r.headers.get('content-type') || undefined
+        buf = Buffer.from(await r.arrayBuffer())
+      }
+      if (buf && buf.length) images.push(await saveMedia(buf, sniffExt(buf, type)))
+    }
+    return images
+  }
+
+  async function generateImage(res, body) {
+    if (!body.model || !body.prompt) return sendJson(res, 400, { error: 'model and prompt are required' })
+    const n = Math.min(4, Math.max(1, Number(body.n) || 1))
+    const refs = Array.isArray(body.images) ? body.images.slice(0, 8) : []
+    let up
+    if (refs.length) {
+      const form = new FormData()
+      form.set('model', body.model)
+      form.set('prompt', String(body.prompt))
+      form.set('n', String(n))
+      if (body.size && body.size !== 'auto') form.set('size', String(body.size))
+      for (const url of refs) {
+        const { buf, mime, ext } = await readMedia(url)
+        form.append(refs.length > 1 ? 'image[]' : 'image', new Blob([buf], { type: mime }), `ref.${ext}`)
+      }
+      up = await upstream('/v1/images/edits', { method: 'POST', body: form })
+    } else {
+      const payload = { model: body.model, prompt: String(body.prompt), n }
+      if (body.size && body.size !== 'auto') payload.size = String(body.size)
+      up = await postJson('/v1/images/generations', payload)
+    }
+    const json = await up.json()
+    const images = await saveImageItems(Array.isArray(json.data) ? json.data : [])
+    if (!images.length) return sendJson(res, 502, { error: 'The model returned no image' })
+    sendJson(res, 200, { images })
+  }
+
+  async function createVideo(res, body) {
+    if (!body.model || !body.prompt) return sendJson(res, 400, { error: 'model and prompt are required' })
+    let up
+    if (body.image) {
+      const form = new FormData()
+      form.set('model', body.model)
+      form.set('prompt', String(body.prompt))
+      if (body.seconds && body.seconds !== 'auto') form.set('seconds', String(body.seconds))
+      if (body.size && body.size !== 'auto') form.set('size', String(body.size))
+      const { buf, mime, ext } = await readMedia(body.image)
+      form.set('input_reference', new Blob([buf], { type: mime }), `frame.${ext}`)
+      up = await upstream('/v1/videos', { method: 'POST', body: form })
+    } else {
+      const payload = { model: body.model, prompt: String(body.prompt) }
+      if (body.seconds && body.seconds !== 'auto') payload.seconds = String(body.seconds)
+      if (body.size && body.size !== 'auto') payload.size = String(body.size)
+      up = await postJson('/v1/videos', payload)
+    }
+    const json = await up.json()
+    sendJson(res, 200, { id: json.id, status: json.status || 'queued', progress: json.progress || 0 })
+  }
+
+  async function downloadVideo(id) {
+    const name = `video-${id.replace(/[^\w.-]/g, '_')}.mp4`
+    const file = join(mediaDir, name)
+    try { await fsp.access(file); return mediaUrl(name) } catch { /* not downloaded yet */ }
+    if (!downloads.has(id)) {
+      downloads.set(id, (async () => {
+        await fsp.mkdir(mediaDir, { recursive: true })
+        const up = await upstream(`/v1/videos/${encodeURIComponent(id)}/content`)
+        const tmp = `${file}.part`
+        await pipeline(Readable.fromWeb(up.body), createWriteStream(tmp))
+        await fsp.rename(tmp, file)
+      })().finally(() => downloads.delete(id)))
+    }
+    await downloads.get(id)
+    return mediaUrl(name)
+  }
+
+  async function videoStatus(res, id) {
+    let json
+    try {
+      json = await (await upstream(`/v1/videos/${encodeURIComponent(id)}`)).json()
+    } catch (error) {
+      return sendJson(res, /isn't the id|not.?found/i.test(String(error.message)) ? 404 : 502, { error: String(error.message || error) })
+    }
+    const status = json.status || 'in_progress'
+    if (status === 'completed') return sendJson(res, 200, { status, progress: 100, url: await downloadVideo(id) })
+    sendJson(res, 200, {
+      status,
+      progress: json.progress || 0,
+      error: status === 'failed' ? ((json.error && (json.error.message || json.error)) || 'failed') : undefined,
+    })
+  }
+
+  // ------------------------------------------------------------ audio
+
+  async function speech(res, body) {
+    const input = String(body.input || '').trim()
+    if (!input) return sendJson(res, 400, { error: 'input text is required' })
+    const model = String(body.model || 'local:say')
+    if (model === 'local:say') {
+      await fsp.mkdir(mediaDir, { recursive: true })
+      const tmp = join(tmpdir(), `ic-say-${randomUUID()}.aiff`)
+      const name = newName('m4a')
+      const args = ['-o', tmp]
+      if (body.voice) args.push('-v', String(body.voice))
+      const rate = Number(body.rate)
+      if (rate > 0) args.push('-r', String(Math.round(rate)))
+      args.push('--', input.slice(0, 20000))
+      try {
+        await run('say', args)
+        await run('afconvert', ['-f', 'm4af', '-d', 'aac', tmp, join(mediaDir, name)])
+      } finally {
+        fsp.rm(tmp, { force: true }).catch(() => {})
+      }
+      return sendJson(res, 200, { url: mediaUrl(name) })
+    }
+    const payload = { model, input, voice: String(body.voice || 'alloy'), response_format: 'mp3' }
+    if (body.instructions) payload.instructions = String(body.instructions)
+    const up = await postJson('/v1/audio/speech', payload)
+    const buf = Buffer.from(await up.arrayBuffer())
+    sendJson(res, 200, { url: await saveMedia(buf, sniffExt(buf, up.headers.get('content-type')) === 'bin' ? 'mp3' : sniffExt(buf, up.headers.get('content-type'))) })
+  }
+
+  /** Normalise any input audio to 16 kHz mono WAV, which every speech model accepts. */
+  async function toWav(file) {
+    const out = join(tmpdir(), `ic-stt-${randomUUID()}.wav`)
+    try {
+      await run(ffmpeg, ['-y', '-loglevel', 'error', '-i', file, '-vn', '-ac', '1', '-ar', '16000', out])
+    } catch {
+      await run('afconvert', ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', file, out])
+    }
+    try { return await fsp.readFile(out) } finally { fsp.rm(out, { force: true }).catch(() => {}) }
+  }
+
+  /** Transcribe the audio of any media file (audio or video) with an ASR endpoint or an audio-capable chat model. */
+  async function transcribeFile(model, file, { mode, instruction, language } = {}) {
+    const wav = await toWav(file)
+    if (mode === 'asr') {
+      const form = new FormData()
+      form.set('model', model)
+      form.set('file', new Blob([wav], { type: 'audio/wav' }), 'audio.wav')
+      if (language) form.set('language', String(language))
+      if (instruction) form.set('prompt', String(instruction))
+      const up = await upstream('/v1/audio/transcriptions', { method: 'POST', body: form })
+      const raw = await up.text()
+      let text = raw
+      try { text = JSON.parse(raw).text ?? raw } catch { /* plain text response */ }
+      return String(text).trim()
+    }
+    const ask = (data) => postJson('/v1/chat/completions', {
+      model,
+      messages: [{ role: 'user', content: [
+        { type: 'text', text: String(instruction || 'Transcribe this audio verbatim. Output only the transcript.') },
+        { type: 'input_audio', input_audio: { data, format: 'wav' } },
+      ] }],
+    })
+    const b64 = wav.toString('base64')
+    let up
+    try {
+      up = await ask(`data:audio/wav;base64,${b64}`)
+    } catch (error) {
+      if (!/inline_data|TYPE_BYTES|base64|invalid/i.test(String(error.message))) throw error
+      up = await ask(b64)
+    }
+    const json = await up.json()
+    return messageText(json.choices && json.choices[0] && json.choices[0].message).trim()
+  }
+
+  async function transcribe(res, body) {
+    if (!body.model || !body.audio) return sendJson(res, 400, { error: 'model and audio are required' })
+    const { file } = await readMedia(body.audio)
+    sendJson(res, 200, { text: await transcribeFile(body.model, file, body) })
+  }
+
+  /** Loudness and silence of a media file's audio, measured by ffmpeg in one pass. */
+  async function analyzeAudio(file, duration) {
+    const { stderr } = await runCapture(ffmpeg, ['-hide_banner', '-nostats', '-i', file, '-vn', '-af', 'silencedetect=noise=-45dB:d=0.5,volumedetect', '-f', 'null', '-'])
+    const num = (re) => { const m = re.exec(stderr); return m ? Number(m[1]) : null }
+    const silences = []
+    const re = /silence_start: (-?[\d.]+)[\s\S]*?(?:silence_end: ([\d.]+)|$)/g
+    let m
+    while ((m = re.exec(stderr))) {
+      const start = Math.max(0, Number(m[1]))
+      const end = m[2] ? Number(m[2]) : duration
+      if (end > start) silences.push({ start: Math.round(start * 100) / 100, end: Math.round(end * 100) / 100 })
+      if (!m[2]) break
+    }
+    const silent = silences.reduce((s, x) => s + (x.end - x.start), 0)
+    return {
+      meanVolume: num(/mean_volume: (-?[\d.]+) dB/),
+      maxVolume: num(/max_volume: (-?[\d.]+) dB/),
+      silenceSeconds: Math.round(silent * 100) / 100,
+      silenceRatio: duration ? Math.round(silent / duration * 100) / 100 : null,
+      silences: silences.slice(0, 20),
+    }
+  }
+
+  // ------------------------------------------------------------ embeddings and rerank
+
+  async function embed(res, body) {
+    const inputs = (Array.isArray(body.inputs) ? body.inputs : []).map((s) => String(s || ''))
+    if (!body.model || !inputs.length || inputs.some((s) => !s.trim())) return sendJson(res, 400, { error: 'model and non-empty inputs are required' })
+    // Some gateways answer a batch with a single vector, so embed one text per request.
+    const vectors = await Promise.all(inputs.slice(0, 16).map(async (input) => {
+      const json = await (await postJson('/v1/embeddings', { model: body.model, input })).json()
+      const v = json.data && json.data[0] && json.data[0].embedding
+      if (!Array.isArray(v)) throw Object.assign(new Error('The model returned no embedding'), { status: 502 })
+      return v
+    }))
+    sendJson(res, 200, { vectors, dims: vectors[0].length })
+  }
+
+  async function rerank(res, body) {
+    const documents = (Array.isArray(body.documents) ? body.documents : []).map((d) => String(d)).filter((d) => d.trim()).slice(0, 200)
+    if (!body.model || !body.query || !documents.length) return sendJson(res, 400, { error: 'model, query and documents are required' })
+    const topN = Math.min(documents.length, Math.max(1, Number(body.topN) || documents.length))
+    const query = String(body.query)
+    // Send both the Jina/Cohere shape and the DashScope shape; gateways read whichever they speak.
+    const json = await (await postJson('/v1/rerank', {
+      model: body.model, query, documents, top_n: topN, input: { query, documents }, parameters: { top_n: topN },
+    })).json()
+    const raw = json.results || (json.output && json.output.results) || json.data || []
+    const results = raw.map((r) => ({ index: r.index, score: r.relevance_score ?? r.score ?? 0, text: documents[r.index] }))
+      .filter((r) => r.text !== undefined)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, topN)
+    sendJson(res, 200, { results })
+  }
+
+  // ------------------------------------------------------------ uploads and media
+
+  async function upload(res, body) {
+    const data = String(body.data || '')
+    if (!data) return sendJson(res, 400, { error: 'data is required' })
+    const buf = Buffer.from(data.replace(/^data:[^,]*,/, ''), 'base64')
+    let ext = sniffExt(buf, body.mime)
+    if (ext === 'bin') {
+      const fromName = String(body.name || '').split('.').pop().toLowerCase()
+      ext = MIME[fromName] ? fromName : (String(body.mime || '').includes('webm') ? 'webm' : 'bin')
+    }
+    if (!MIME[ext]) return sendJson(res, 415, { error: `Unsupported file type: ${body.mime || body.name || ext}` })
+    sendJson(res, 200, { url: await saveMedia(buf, ext), mime: MIME[ext] })
+  }
+
+  async function serveMedia(req, res, name) {
+    if (!/^[\w.-]+$/.test(name) || name.endsWith('.part')) return sendJson(res, 404, { error: 'not found' })
+    const file = join(mediaDir, name)
+    let stat
+    try { stat = await fsp.stat(file) } catch { return sendJson(res, 404, { error: 'not found' }) }
+    const ext = name.split('.').pop().toLowerCase()
+    const headers = {
+      'content-type': MIME[ext] || 'application/octet-stream',
+      'accept-ranges': 'bytes',
+      'cache-control': 'private, max-age=31536000, immutable',
+      'x-content-type-options': 'nosniff',
+    }
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '')
+    if (range && (range[1] || range[2])) {
+      let start = range[1] ? Number(range[1]) : stat.size - Number(range[2])
+      let end = range[1] && range[2] ? Number(range[2]) : stat.size - 1
+      start = Math.max(0, start)
+      end = Math.min(stat.size - 1, end)
+      if (start > end) { res.writeHead(416, { 'content-range': `bytes */${stat.size}` }); return res.end() }
+      res.writeHead(206, { ...headers, 'content-range': `bytes ${start}-${end}/${stat.size}`, 'content-length': end - start + 1 })
+      if (req.method === 'HEAD') return res.end()
+      return createReadStream(file, { start, end }).pipe(res)
+    }
+    res.writeHead(200, { ...headers, 'content-length': stat.size })
+    if (req.method === 'HEAD') return res.end()
+    createReadStream(file).pipe(res)
+  }
+
+  /** State-changing requests must come from this page: a custom header forces a CORS preflight other origins cannot pass. */
+  function sameOrigin(req) {
+    if (req.headers['x-infinite-canvas'] !== '1') return false
+    const origin = req.headers.origin
+    if (!origin) return true
+    try { return new URL(origin).host === req.headers.host } catch { return false }
+  }
+
+  // ------------------------------------------------------------ video review
+
+  const ffprobe = config.ffprobe || 'ffprobe'
+
+  async function probeVideo(file) {
+    const out = await run(ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file])
+    const j = JSON.parse(String(out))
+    const v = (j.streams || []).find((s) => s.codec_type === 'video') || {}
+    const fps = (() => { const [a, b] = String(v.avg_frame_rate || '0/1').split('/').map(Number); return b ? a / b : 0 })()
+    return {
+      duration: Number((j.format && j.format.duration) || v.duration || 0),
+      width: v.width || 0,
+      height: v.height || 0,
+      fps: Math.round(fps * 100) / 100,
+      hasAudio: (j.streams || []).some((s) => s.codec_type === 'audio'),
+    }
+  }
+
+  async function extractFrames(file, duration, count) {
+    await fsp.mkdir(mediaDir, { recursive: true })
+    const times = Array.from({ length: count }, (_, i) => Math.max(0, duration * (i + 0.5) / count))
+    const frames = []
+    for (const time of times) {
+      const name = newName('jpg')
+      await run(ffmpeg, ['-y', '-loglevel', 'error', '-ss', time.toFixed(3), '-i', file, '-frames:v', '1', '-vf', 'scale=768:-2', '-q:v', '4', join(mediaDir, name)])
+      frames.push({ time: Math.round(time * 100) / 100, url: mediaUrl(name), file: join(mediaDir, name) })
+    }
+    return frames
+  }
+
+  async function review(res, body) {
+    const criteria = (Array.isArray(body.criteria) ? body.criteria : [])
+      .map((c) => ({ text: String(c.text || '').trim(), weight: Math.max(0.1, Number(c.weight) || 1), must: !!c.must }))
+      .filter((c) => c.text)
+      .slice(0, 30)
+    if (!body.model || !body.video || !criteria.length) return sendJson(res, 400, { error: 'model, video and at least one criterion are required' })
+    const count = Math.min(24, Math.max(1, Math.round(Number(body.frames) || 8)))
+    const passScore = Math.min(100, Math.max(0, Number(body.passScore ?? 70)))
+    const { file } = await readMedia(body.video)
+    const meta = await probeVideo(file)
+    if (!meta.duration) throw Object.assign(new Error('Could not read the video duration'), { status: 422 })
+    const frames = await extractFrames(file, meta.duration, count)
+    let audio = { checked: false, hasAudio: meta.hasAudio }
+    if (body.audio !== false) {
+      audio = { checked: true, hasAudio: meta.hasAudio }
+      if (meta.hasAudio) {
+        const [levels, transcript] = await Promise.allSettled([
+          analyzeAudio(file, meta.duration),
+          body.audioModel ? transcribeFile(body.audioModel, file, {
+            instruction: body.audioInstruction || [
+              'Transcribe all speech in this audio verbatim, in the language spoken.',
+              'If there is no speech, describe the sounds (music, effects, noise) in one short sentence in brackets.',
+              'Do not guess or add words that are not audible; never infer content from anything but the audio.',
+              'Output only that.',
+            ].join('\n'),
+          }) : Promise.resolve(''),
+        ])
+        if (levels.status === 'fulfilled') Object.assign(audio, levels.value)
+        else audio.levelsError = String(levels.reason && levels.reason.message || levels.reason)
+        if (transcript.status === 'fulfilled') audio.transcript = transcript.value
+        else audio.transcriptError = String(transcript.reason && transcript.reason.message || transcript.reason)
+      }
+    }
+
+    const system = [
+      'You are a strict quality reviewer for AI-generated video.',
+      'You see evenly spaced frames from one video plus its technical metadata.',
+      'Score every criterion from 0 (clearly fails) to 10 (fully met). Base scores only on what the frames and metadata show;',
+      'You may also get the audio track: loudness in dBFS (max_volume near 0 dB means clipping risk; mean below about -35 dB is very quiet),',
+      'silent stretches, and a transcript of speech. Use them for criteria about sound, narration, dialogue or music.',
+      'The transcript comes from speech recognition and may contain homophone or near-homophone errors',
+      '(for example Chinese characters with the same pronunciation); treat words that sound the same as matching.',
+      'If the video has no audio track, any criterion that requires sound scores 0.',
+      'If a criterion cannot be verified from the material you were given, say so in the comment and score it 5.',
+      'Reply with JSON only. Write every comment, the summary and the suggestions in the same language as the criteria,',
+      'regardless of the language of the transcript:',
+      '{"criteria":[{"index":0,"score":7,"comment":"..."}],"summary":"...","suggestions":"concrete changes to the generation prompt that would fix the failures"}',
+    ].join('\n')
+    const lines = [
+      body.brief ? `Brief / original request:\n${String(body.brief).slice(0, 8000)}\n` : '',
+      `Video: ${meta.duration.toFixed(2)} s, ${meta.width}x${meta.height}, ${meta.fps} fps, audio track: ${meta.hasAudio ? 'yes' : 'no'}.`,
+      ...(audio.checked && meta.hasAudio ? [
+        `Audio levels: mean ${audio.meanVolume ?? '?'} dB, max ${audio.maxVolume ?? '?'} dB; silence ${audio.silenceSeconds ?? '?'} s of ${meta.duration.toFixed(1)} s` +
+          (audio.silences && audio.silences.length ? ` (${audio.silences.map((x) => `${x.start}-${x.end}s`).join(', ')})` : '') + '.',
+        audio.transcript ? `Audio transcript:\n${audio.transcript.slice(0, 6000)}` : (audio.transcriptError ? `Audio transcript unavailable (${audio.transcriptError.slice(0, 160)}).` : ''),
+      ] : []),
+      `Frames attached: ${frames.length}, at ${frames.map((f) => `${f.time}s`).join(', ')}.`,
+      '',
+      'Criteria:',
+      ...criteria.map((c, i) => `${i}. ${c.text}${c.must ? ' (MUST PASS)' : ''} [weight ${c.weight}]`),
+    ].filter((x) => x !== '')
+    const content = [{ type: 'text', text: lines.join('\n') }]
+    for (const f of frames) {
+      content.push({ type: 'text', text: `Frame at ${f.time}s:` })
+      content.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${(await fsp.readFile(f.file)).toString('base64')}` } })
+    }
+    const up = await postJson('/v1/chat/completions', { model: body.model, messages: [{ role: 'system', content: system }, { role: 'user', content }] })
+    const json = await up.json()
+    const text = messageText(json.choices && json.choices[0] && json.choices[0].message)
+    let parsed = {}
+    try { parsed = JSON.parse((String(text).replace(/```(?:json)?/gi, '').match(/\{[\s\S]*\}/) || ['{}'])[0]) } catch { /* scored below as unknown */ }
+    const byIndex = new Map((Array.isArray(parsed.criteria) ? parsed.criteria : []).map((c, i) => [Number.isInteger(c.index) ? c.index : i, c]))
+    const scored = criteria.map((c, i) => {
+      const r = byIndex.get(i) || {}
+      const score = Math.min(10, Math.max(0, Number(r.score)))
+      return { ...c, score: Number.isFinite(score) ? score : 0, comment: String(r.comment || (byIndex.size ? '' : text.slice(0, 300))) }
+    })
+    const totalWeight = scored.reduce((s, c) => s + c.weight, 0)
+    const score = Math.round(scored.reduce((s, c) => s + c.score * c.weight, 0) / (totalWeight * 10) * 100)
+    const mustFailed = scored.filter((c) => c.must && c.score < 6).map((c) => c.text)
+    sendJson(res, 200, {
+      pass: score >= passScore && !mustFailed.length,
+      score, passScore, mustFailed,
+      criteria: scored,
+      summary: String(parsed.summary || ''),
+      suggestions: String(parsed.suggestions || ''),
+      frames: frames.map(({ time, url }) => ({ time, url })),
+      audio,
+      meta,
+    })
+  }
+
+  // ------------------------------------------------------------ saved canvases
+
+  const boardsDir = config.boardsDir || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'infinite-canvas', 'boards')
+  const indexFile = join(boardsDir, 'index.json')
+  const validId = (id) => typeof id === 'string' && /^[\w-]{1,64}$/.test(id)
+  let indexQueue = Promise.resolve()
+
+  async function writeAtomic(file, text) {
+    await fsp.mkdir(boardsDir, { recursive: true })
+    const tmp = `${file}.${randomUUID().slice(0, 8)}.tmp`
+    await fsp.writeFile(tmp, text)
+    await fsp.rename(tmp, file)
+  }
+  async function readIndex() {
+    try {
+      const j = JSON.parse(await fsp.readFile(indexFile, 'utf8'))
+      return Array.isArray(j.boards) ? j.boards : []
+    } catch { return [] }
+  }
+  /** Serialise index edits so concurrent saves never drop each other's entries. */
+  function editIndex(change) {
+    const next = indexQueue.then(async () => {
+      const boards = await readIndex()
+      const result = change(boards)
+      await writeAtomic(indexFile, JSON.stringify({ version: 1, boards: result.boards }, null, 2))
+      return result.value
+    })
+    indexQueue = next.catch(() => {})
+    return next
+  }
+  const metaOf = (doc) => ({
+    nodes: Array.isArray(doc && doc.notes) ? doc.notes.length : 0,
+    edges: Array.isArray(doc && doc.edges) ? doc.edges.length : 0,
+  })
+
+  async function listBoards(res) {
+    sendJson(res, 200, { dir: boardsDir, boards: await readIndex() })
+  }
+  async function getBoard(res, id) {
+    if (!validId(id)) return sendJson(res, 400, { error: 'bad id' })
+    const meta = (await readIndex()).find((b) => b.id === id)
+    let doc
+    try { doc = JSON.parse(await fsp.readFile(join(boardsDir, `${id}.json`), 'utf8')) } catch { return sendJson(res, 404, { error: 'not found' }) }
+    sendJson(res, 200, { meta, doc })
+  }
+  async function saveBoard(res, id, body) {
+    if (!validId(id)) return sendJson(res, 400, { error: 'bad id' })
+    const now = Date.now()
+    if (body.doc !== undefined) {
+      if (!body.doc || !Array.isArray(body.doc.notes)) return sendJson(res, 400, { error: 'invalid canvas document' })
+      await writeAtomic(join(boardsDir, `${id}.json`), JSON.stringify(body.doc))
+    }
+    const meta = await editIndex((boards) => {
+      const i = boards.findIndex((b) => b.id === id)
+      const prev = i >= 0 ? boards[i] : { id, name: 'Canvas', createdAt: now }
+      const entry = { ...prev, updatedAt: now }
+      if (typeof body.name === 'string' && body.name.trim()) entry.name = body.name.trim().slice(0, 80)
+      if (body.doc !== undefined) Object.assign(entry, metaOf(body.doc))
+      const list = boards.slice()
+      if (i >= 0) list[i] = entry; else list.push(entry)
+      return { boards: list, value: entry }
+    })
+    sendJson(res, 200, { meta })
+  }
+  async function deleteBoard(res, id) {
+    if (!validId(id)) return sendJson(res, 400, { error: 'bad id' })
+    const trash = join(boardsDir, '.trash')
+    await fsp.mkdir(trash, { recursive: true })
+    await fsp.rename(join(boardsDir, `${id}.json`), join(trash, `${id}-${Date.now()}.json`)).catch(() => {})
+    await editIndex((boards) => ({ boards: boards.filter((b) => b.id !== id) }))
+    sendJson(res, 200, { ok: true })
+  }
+  async function revealBoards(res) {
+    await fsp.mkdir(boardsDir, { recursive: true })
+    const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open'
+    await run(opener, [boardsDir]).catch(() => {})
+    sendJson(res, 200, { dir: boardsDir })
+  }
+
+  const POST_ROUTES = {
+    '/boards/reveal': (req, res) => revealBoards(res),
+    '/text': (req, res, body) => generateText(req, res, body),
+    '/decide': (req, res, body) => decide(res, body),
+    '/image': (req, res, body) => generateImage(res, body),
+    '/video': (req, res, body) => createVideo(res, body),
+    '/speech': (req, res, body) => speech(res, body),
+    '/transcribe': (req, res, body) => transcribe(res, body),
+    '/embed': (req, res, body) => embed(res, body),
+    '/rerank': (req, res, body) => rerank(res, body),
+    '/review': (req, res, body) => review(res, body),
+    '/upload': (req, res, body) => upload(res, body),
+  }
+
+  async function handler(req, res) {
+    try {
+      const url = new URL(req.url || '/', 'http://local')
+      const sub = url.pathname.slice(PREFIX.length) || '/'
+      const method = req.method || 'GET'
+      if ((method === 'GET' || method === 'HEAD') && sub.startsWith('/media/')) return await serveMedia(req, res, decodeURIComponent(sub.slice(7)))
+      if (method === 'GET' && sub === '/models') return sendJson(res, 200, await listModels())
+      if (method === 'GET' && sub.startsWith('/video/')) return await videoStatus(res, decodeURIComponent(sub.slice(7)))
+      if (method === 'GET' && sub === '/boards') return await listBoards(res)
+      if (method === 'GET' && sub.startsWith('/boards/')) return await getBoard(res, decodeURIComponent(sub.slice(8)))
+      const boardOp = /^\/boards\/([\w-]{1,64})(\/delete)?$/.exec(sub)
+      if (method === 'POST' && boardOp && boardOp[1] !== 'reveal') {
+        if (!sameOrigin(req)) return sendJson(res, 403, { error: 'forbidden' })
+        if (boardOp[2]) return await deleteBoard(res, boardOp[1])
+        return await saveBoard(res, boardOp[1], await readJson(req, 20 * 1024 * 1024))
+      }
+      if (method === 'POST' && POST_ROUTES[sub]) {
+        if (!sameOrigin(req)) return sendJson(res, 403, { error: 'forbidden' })
+        const body = await readJson(req, sub === '/upload' ? 60 * 1024 * 1024 : 4 * 1024 * 1024)
+        return await POST_ROUTES[sub](req, res, body)
+      }
+      sendJson(res, 404, { error: 'not found' })
+    } catch (error) {
+      if (error && error.name === 'AbortError') { if (!res.writableEnded) res.end(); return }
+      sendJson(res, (error && error.status) || 500, { error: String((error && error.message) || error) })
+    }
+  }
+
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: PREFIX, handler }), 'infinite-canvas: api route')
+}

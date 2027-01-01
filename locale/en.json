@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Infinite canvas",
+    "description": "A node-based workflow canvas with typed input and output ports, decision and condition branches, and modules for text, image, video, speech synthesis, transcription, video review of picture and sound with automatic redo, embeddings, and rerank, using the models in your Magpie gateway."
+  }
+}

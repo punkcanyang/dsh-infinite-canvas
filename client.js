@@ -1,0 +1,2165 @@
+window.__ModuleLoader__.load({
+  id: '@local/infinite-canvas',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+    const { useState, useRef, useEffect, useCallback, useSyncExternalStore } = React;
+
+    const NS = 'infinite-canvas';
+    const PANEL_ID = 'infinite-canvas';
+    const STORAGE_KEY = 'dsh-infinite-canvas:v1';
+    const PREFS_KEY = 'dsh-infinite-canvas:prefs';
+    const API = '/api/infinite-canvas';
+    const MIN_SCALE = 0.1;
+    const MAX_SCALE = 4;
+    const GRID = 24;
+    const HEAD_H = 40;
+    const ROW = 22;
+    const PORT_PAD = 6;
+    const COLORS = ['#ffe08a', '#ffb8a8', '#a8e6c1', '#a9d4ff', '#d7c2ff', '#f1f1f1'];
+    const SKIP = { type: 'skip' };
+
+    // ------------------------------------------------------------ data types and modules
+
+    const TYPE_COLORS = {
+      text: '#3b82f6', image: '#d946ef', audio: '#10b981', video: '#f97316',
+      vector: '#8b5cf6', list: '#0ea5e9', number: '#eab308', any: '#94a3b8',
+    };
+
+    /** Whether a value of type `src` may flow into an input of type `dst`. */
+    function compatible(src, dst) {
+      if (src === dst || dst === 'any' || src === 'any') return true;
+      if (dst === 'text') return src === 'list' || src === 'number';
+      if (dst === 'list') return src === 'text';
+      return false;
+    }
+
+    const IMAGE_SIZES = ['auto', '1024x1024', '1536x1024', '1024x1536'];
+    const VIDEO_SIZES = ['auto', '1280x720', '720x1280'];
+    const VIDEO_SECONDS = ['auto', '4', '6', '8', '10'];
+    const CONDITION_OPS = ['contains', 'not_contains', 'equals', 'not_equals', 'regex', 'gt', 'gte', 'lt', 'lte', 'len_gt', 'empty', 'not_empty'];
+    const PREFERRED = {
+      text: ['deepseek/deepseek-flash', 'auto/deepseek-v4-flash'],
+      image: ['grok/grok-imagine-image'],
+      video: ['grok/grok-imagine-video-1.5', 'minimax/MiniMax-H3'],
+      embedding: ['zenmux/google/gemini-embedding-2'],
+      rerank: ['zenmux/qwen/qwen3-rerank'],
+      audio: ['zenmux/qwen/qwen3.8-omni-flash', 'zenmux/google/gemini-3.5-flash'],
+      asr: [],
+      tts: ['local:say'],
+      vision: ['deepseek/deepseek-flash', 'zenmux/google/gemini-3.5-flash'],
+    };
+
+    const P = {
+      model: (list) => ({ key: 'model', kind: 'model', list }),
+      prompt: (rows) => ({ key: 'prompt', kind: 'textarea', rows: rows || 3 }),
+    };
+
+    const MODULES = {
+      note: { group: 'input', color: '#e0a800', size: [220, 150], inputs: [], outputs: [{ id: 'text', type: 'text' }] },
+      'input.image': {
+        group: 'input', color: TYPE_COLORS.image, icon: 'image', size: [260, 290], source: true,
+        inputs: [], outputs: [{ id: 'image', type: 'image' }], params: [{ key: 'url', kind: 'upload', accept: 'image/*', media: 'image' }],
+      },
+      'input.audio': {
+        group: 'input', color: TYPE_COLORS.audio, icon: 'audio', size: [300, 250], source: true,
+        inputs: [], outputs: [{ id: 'audio', type: 'audio' }], params: [{ key: 'url', kind: 'upload', accept: 'audio/*', media: 'audio', record: true }],
+      },
+      llm: {
+        group: 'generate', color: TYPE_COLORS.text, icon: 'text', size: [340, 470],
+        inputs: [{ id: 'prompt', type: 'text', multi: true, gate: true }, { id: 'image', type: 'image', multi: true }],
+        outputs: [{ id: 'text', type: 'text' }],
+        params: [P.model('text'), { key: 'system', kind: 'textarea', rows: 2 }, P.prompt(3)],
+      },
+      image: {
+        group: 'generate', color: TYPE_COLORS.image, icon: 'image', size: [340, 520],
+        inputs: [{ id: 'prompt', type: 'text', multi: true, gate: true }, { id: 'ref', type: 'image', multi: true }],
+        outputs: [{ id: 'image', type: 'image' }],
+        params: [P.model('image'), { key: 'size', kind: 'select', options: IMAGE_SIZES }, P.prompt(3)],
+      },
+      video: {
+        group: 'generate', color: TYPE_COLORS.video, icon: 'video', size: [360, 540],
+        inputs: [{ id: 'prompt', type: 'text', multi: true, gate: true }, { id: 'frame', type: 'image' }],
+        outputs: [{ id: 'video', type: 'video' }],
+        params: [P.model('video'), { key: 'seconds', kind: 'select', options: VIDEO_SECONDS }, { key: 'size', kind: 'select', options: VIDEO_SIZES }, P.prompt(3)],
+      },
+      speech: {
+        group: 'generate', color: TYPE_COLORS.audio, icon: 'speech', size: [320, 380],
+        inputs: [{ id: 'text', type: 'text', multi: true, gate: true }],
+        outputs: [{ id: 'audio', type: 'audio' }],
+        params: [P.model('tts'), { key: 'voice', kind: 'voice' }, { key: 'rate', kind: 'number', min: 80, max: 400, step: 10, show: (p) => (p.model || 'local:say') === 'local:say' }, { key: 'text', kind: 'textarea', rows: 3 }],
+      },
+      stt: {
+        group: 'understand', color: TYPE_COLORS.audio, icon: 'stt', size: [320, 400],
+        inputs: [{ id: 'audio', type: 'audio', gate: true }],
+        outputs: [{ id: 'text', type: 'text' }],
+        params: [{ key: 'mode', kind: 'select', options: ['chat', 'asr'] }, { key: 'model', kind: 'model', list: (p) => (p.mode === 'asr' ? 'asr' : 'audio') }, { key: 'instruction', kind: 'textarea', rows: 2 }],
+      },
+      embed: {
+        group: 'understand', color: TYPE_COLORS.vector, icon: 'vector', size: [300, 280],
+        inputs: [{ id: 'a', type: 'text', gate: true }, { id: 'b', type: 'text' }],
+        outputs: [{ id: 'vector', type: 'vector' }, { id: 'score', type: 'number' }],
+        params: [P.model('embedding')],
+      },
+      rerank: {
+        group: 'understand', color: TYPE_COLORS.list, icon: 'rerank', size: [340, 470],
+        inputs: [{ id: 'query', type: 'text', gate: true }, { id: 'docs', type: 'list', multi: true, gate: true }],
+        outputs: [{ id: 'top', type: 'text' }, { id: 'ranked', type: 'list' }],
+        params: [P.model('rerank'), { key: 'topN', kind: 'number', min: 1, max: 50, step: 1 }, { key: 'query', kind: 'textarea', rows: 2 }, { key: 'docs', kind: 'textarea', rows: 4 }],
+      },
+      decision: {
+        group: 'logic', color: '#ef4444', icon: 'decision', size: [320, 440],
+        inputs: [{ id: 'input', type: 'text', multi: true, gate: true }],
+        outputs: null, // derived from the options parameter
+        params: [P.model('text'), { key: 'question', kind: 'textarea', rows: 2 }, { key: 'options', kind: 'textarea', rows: 3 }],
+      },
+      condition: {
+        group: 'logic', color: '#64748b', icon: 'condition', size: [290, 250],
+        inputs: [{ id: 'value', type: 'any', gate: true }],
+        outputs: [{ id: 'true', type: 'any' }, { id: 'false', type: 'any' }],
+        params: [{ key: 'op', kind: 'select', options: CONDITION_OPS }, { key: 'operand', kind: 'text', show: (p) => !['empty', 'not_empty'].includes(p.op || 'contains') }],
+      },
+      review: {
+        group: 'understand', color: '#f43f5e', icon: 'review', size: [360, 600],
+        inputs: [{ id: 'video', type: 'video', gate: true }, { id: 'brief', type: 'text', multi: true }],
+        outputs: [{ id: 'pass', type: 'video' }, { id: 'fail', type: 'video' }, { id: 'report', type: 'text' }, { id: 'score', type: 'number' }, { id: 'transcript', type: 'text' }],
+        params: [
+          P.model('vision'),
+          { key: 'frames', kind: 'number', min: 1, max: 24, step: 1 },
+          { key: 'passScore', kind: 'number', min: 0, max: 100, step: 5 },
+          { key: 'criteria', kind: 'textarea', rows: 5 },
+          { key: 'audioCheck', kind: 'toggle', default: true },
+          { key: 'audioModel', kind: 'model', list: 'audio', show: (p) => p.audioCheck !== false },
+          { key: 'autoRetry', kind: 'toggle' },
+          { key: 'maxRetries', kind: 'number', min: 1, max: 5, step: 1, show: (p) => !!p.autoRetry },
+          { key: 'useFeedback', kind: 'toggle', show: (p) => !!p.autoRetry },
+        ],
+      },
+      template: {
+        group: 'logic', color: '#0f766e', icon: 'template', size: [300, 320],
+        inputs: [{ id: 'a', type: 'text', multi: true }, { id: 'b', type: 'text', multi: true }, { id: 'c', type: 'text', multi: true }],
+        outputs: [{ id: 'text', type: 'text' }],
+        params: [{ key: 'template', kind: 'textarea', rows: 4 }],
+      },
+    };
+    const GROUPS = [
+      ['input', ['note', 'input.image', 'input.audio']],
+      ['generate', ['llm', 'image', 'video', 'speech']],
+      ['understand', ['stt', 'embed', 'rerank', 'review']],
+      ['logic', ['decision', 'condition', 'template']],
+    ];
+    const DEFAULT_PARAMS = {
+      review: {
+        frames: 8, passScore: 70, autoRetry: false, maxRetries: 2, useFeedback: true, audioCheck: true,
+        criteria: '画面清晰，没有明显变形、闪烁或穿帮 | 2\n内容符合原始需求描述 | 3\n镜头运动流畅自然 | 1\n声音清楚，没有爆音或长时间静音 | 1\n!不能出现文字、字幕或水印 | 1',
+      },
+      stt: { mode: 'chat' },
+      decision: { options: '是\n否' },
+      condition: { op: 'contains' },
+      template: { template: '{{a}}\n\n{{b}}' },
+      rerank: { topN: 3 },
+      speech: { rate: 200 },
+      image: { size: 'auto' },
+      video: { seconds: 'auto', size: 'auto' },
+    };
+
+    const typeOf = (n) => n.type || 'note';
+    const modOf = (n) => MODULES[typeOf(n)] || MODULES.note;
+    const lines = (s) => String(s || '').split('\n').map((x) => x.trim()).filter(Boolean);
+    const inputsOf = (n) => modOf(n).inputs || [];
+    function outputsOf(n) {
+      if (typeOf(n) === 'decision') {
+        const opts = lines((n.params || {}).options);
+        return [...opts.map((label, i) => ({ id: 'o' + i, type: 'text', label })), { id: 'reason', type: 'text' }];
+      }
+      return modOf(n).outputs || [];
+    }
+
+    // ------------------------------------------------------------ dictionaries
+
+    const DICTS = {
+      zh: {
+        panel: '无限画布',
+        'group.input': '输入', 'group.generate': '生成', 'group.understand': '理解', 'group.logic': '逻辑',
+        'mod.note': '便签 / 文本', 'mod.input.image': '图片素材', 'mod.input.audio': '音频素材',
+        'mod.llm': '文本生成', 'mod.image': '图片生成', 'mod.video': '视频生成', 'mod.speech': '语音合成',
+        'mod.stt': '语音转写', 'mod.embed': '向量嵌入', 'mod.rerank': '重排序',
+        'mod.decision': '决策', 'mod.condition': '条件', 'mod.template': '模板拼接',
+        'desc.note': '可编辑文字，输出 text', 'desc.input.image': '上传图片，输出 image', 'desc.input.audio': '上传或录制音频，输出 audio',
+        'desc.llm': '对话模型生成文字，可看图', 'desc.image': '文生图 / 参考图编辑', 'desc.video': '文生视频 / 首帧生视频', 'desc.speech': '文字转语音',
+        'desc.stt': '音频转文字或理解音频', 'desc.embed': '生成向量并计算相似度', 'desc.rerank': '按相关度给文档排序',
+        'desc.decision': '让模型在多个分支中选择', 'desc.condition': '按规则走 真 / 假 分支', 'desc.template': '把多个输入拼成一段文字',
+        'port.text': '文本', 'port.prompt': '提示词', 'port.image': '图片', 'port.ref': '参考图', 'port.frame': '首帧',
+        'port.video': '视频', 'port.audio': '音频', 'port.a': 'A', 'port.b': 'B', 'port.c': 'C', 'port.vector': '向量', 'port.score': '相似度',
+        'port.query': '查询', 'port.docs': '文档', 'port.top': '最相关', 'port.ranked': '排序结果', 'port.input': '输入', 'port.reason': '理由',
+        'port.value': '值', 'port.true': '真', 'port.false': '假',
+        'param.model': '模型', 'param.system': '系统提示', 'param.prompt': '指令', 'param.size': '尺寸', 'param.seconds': '时长',
+        'param.voice': '音色', 'param.rate': '语速', 'param.text': '朗读文字', 'param.mode': '方式', 'param.instruction': '转写指令',
+        'param.topN': '返回条数', 'param.query': '查询（未连线时使用）', 'param.docs': '文档（每行一条，未连线时使用）',
+        'param.question': '判断问题', 'param.options': '分支选项（每行一个）', 'param.op': '规则', 'param.operand': '比较值', 'param.template': '模板',
+        'ph.prompt': '写给模型的指令；可用 {{input}} 引用上游内容', 'ph.system': '可选：角色或风格设定',
+        'ph.text': '未连线时朗读这里的文字', 'ph.instruction': '逐字转写这段音频，只输出文字',
+        'ph.question': '例如：这段内容的情绪是？', 'ph.options': '正面\n负面\n中性', 'ph.template': '用 {{a}} {{b}} {{c}} 引用输入',
+        'ph.query': '要查询的问题', 'ph.docs': '一行一条候选文档', 'ph.operand': '比较的文字、数字或正则',
+        'opt.auto': '自动', 'opt.chat': '多模态模型', 'opt.asr': '专用 ASR 接口', 'opt.systemVoice': '系统默认',
+        'op.contains': '包含', 'op.not_contains': '不包含', 'op.equals': '等于', 'op.not_equals': '不等于', 'op.regex': '匹配正则',
+        'op.gt': '大于', 'op.gte': '大于等于', 'op.lt': '小于', 'op.lte': '小于等于', 'op.len_gt': '长度大于', 'op.empty': '为空', 'op.not_empty': '不为空',
+        'st.queued': '等待中', 'st.running': '运行中', 'st.done': '完成', 'st.skipped': '已跳过', 'st.error': '出错',
+        runAll: '运行工作流', stopAll: '停止', addModule: '添加模块', runNode: '运行到此节点', stopNode: '停止',
+        zoomIn: '放大', zoomOut: '缩小', resetZoom: '重置为 100%', fit: '适应内容',
+        deleteNode: '删除', color: '颜色', resize: '调整大小', placeholder: '双击输入内容…',
+        hint: '双击空白处添加模块 · 从右侧输出口拖到左侧输入口连线 · 拖动空白处平移 · ⌘/Ctrl + 滚轮缩放 · 双击分页改名 · 分页 × 只关闭不删除，存档在「画布库」',
+        welcome: '欢迎来到工作流画布 👋\n\n双击空白处添加模块；从节点右侧的彩色输出口拖到另一个节点左侧的输入口即可连线，颜色代表数据类型。\n点「运行工作流」从上游到下游依次执行；决策、条件节点会只放行被选中的分支。',
+        loadingModels: '正在加载模型…', modelsError: '无法获取模型列表：{msg}', retry: '重试',
+        upload: '上传', replace: '替换', record: '录音', stopRecord: '停止录音', uploading: '上传中…', micError: '无法使用麦克风：{msg}',
+        copy: '复制', copied: '已复制', openImage: '在新标签页打开',
+        needPrompt: '缺少输入：请连线或填写指令', needUpload: '请先上传文件', needAudio: '请连接音频输入', needText: '缺少要处理的文字',
+        needOptions: '至少需要两个分支选项', needValue: '请连接要判断的输入', needDocs: '缺少候选文档', needQuery: '缺少查询',
+        upstreamFailed: '上游节点失败', cycle: '工作流存在循环连线', emptyResult: '模型没有返回内容', failed: '生成失败',
+        badLink: '类型不匹配：{from} → {to}', loopLink: '这条连线会形成循环',
+        queued: '排队中', in_progress: '生成中 {p}%', dims: '{n} 维', chosen: '选择', branch: '走 {b} 分支', interrupted: '已中断',
+        emptyOutput: '运行后结果会显示在这里',
+        'mod.review': '影片审核', 'desc.review': '抽帧给模型按标准打分，分通过 / 不通过',
+        'port.pass': '通过', 'port.fail': '不通过', 'port.report': '审核报告', 'port.brief': '原始需求',
+        'param.frames': '抽帧数量', 'param.passScore': '通过分数（0–100）', 'param.criteria': '评分标准（每行一条，| 权重，! 开头为必过项）',
+        'param.audioCheck': '检查声音（自动转写语音）', 'param.audioModel': '转写模型', 'port.transcript': '逐字稿',
+        audio: '声音', meanVol: '平均 {n} dB', peakVol: '峰值 {n} dB', silenceSec: '静音 {n} 秒', noAudioTrack: '这段视频没有音轨',
+        audioLevels: '声音：平均 {mean} dB，峰值 {max} dB，静音 {silence} 秒', transcriptFailed: '语音转写失败：{msg}',
+        'param.autoRetry': '不通过时自动重做', 'param.maxRetries': '最多重做次数', 'param.useFeedback': '把审核意见加进提示词',
+        'ph.criteria': '画面清晰 | 2\n符合需求 | 3\n!不能有水印',
+        reviewPass: '通过', reviewFail: '不通过', scoreOf: '{score} 分 / 通过线 {pass}', attemptOf: '第 {n} 次（共 {total} 次机会）',
+        threshold: '通过线 {n}', mustFailed: '必过项未通过：{items}', suggestions: '修改建议',
+        reviewing: '审核中（第 {n}/{total} 次）', reviewingOne: '审核中…', redoing: '未通过，重做中（{n}/{total}）',
+        needVideo: '请连接视频输入', needCriteria: '请至少写一条评分标准', cannotRedo: '视频输入不是来自视频生成节点，无法自动重做',
+        feedbackPrefix: '【上一版未通过审核，请在这一版修正以下问题】',
+        boards: '画布', boardName: '画布', newBoard: '新建画布', duplicateBoard: '复制这张画布', deleteBoard: '删除',
+        cancel: '取消', confirmDelete: '删除「{name}」？', copySuffix: '副本', boardRunning: '工作流运行中',
+        library: '画布库', openLibrary: '打开画布库', closeLibrary: '关闭', closeTab: '关闭分页（存档保留）', rename: '改名',
+        exportBoard: '导出 JSON', importBoard: '导入', revealFolder: '打开存档文件夹', searchBoards: '搜索画布…',
+        boardCount: '共 {n} 张', nodeCount: '{n} 个节点', opened: '已打开', noBoards: '还没有画布', noMatches: '没有匹配的画布',
+        noOpenBoards: '没有打开的画布', loading: '加载中…', savedIn: '存档位置：{dir}', saveFailed: '保存失败：{msg}',
+        importInvalid: '不是有效的画布文件', justNow: '刚刚', minutesAgo: '{n} 分钟前', hoursAgo: '{n} 小时前', daysAgo: '{n} 天前',
+      },
+      en: {
+        panel: 'Infinite canvas',
+        'group.input': 'Input', 'group.generate': 'Generate', 'group.understand': 'Understand', 'group.logic': 'Logic',
+        'mod.note': 'Note / text', 'mod.input.image': 'Image asset', 'mod.input.audio': 'Audio asset',
+        'mod.llm': 'Text generation', 'mod.image': 'Image generation', 'mod.video': 'Video generation', 'mod.speech': 'Speech synthesis',
+        'mod.stt': 'Transcription', 'mod.embed': 'Embedding', 'mod.rerank': 'Rerank',
+        'mod.decision': 'Decision', 'mod.condition': 'Condition', 'mod.template': 'Template',
+        'desc.note': 'Editable text, outputs text', 'desc.input.image': 'Upload an image', 'desc.input.audio': 'Upload or record audio',
+        'desc.llm': 'Chat model writes text, can see images', 'desc.image': 'Text-to-image or reference edit', 'desc.video': 'Text- or frame-to-video', 'desc.speech': 'Text to speech',
+        'desc.stt': 'Audio to text or audio Q&A', 'desc.embed': 'Vectors and similarity', 'desc.rerank': 'Rank documents by relevance',
+        'desc.decision': 'Let a model pick a branch', 'desc.condition': 'Rule-based true / false branch', 'desc.template': 'Combine inputs into text',
+        'port.text': 'Text', 'port.prompt': 'Prompt', 'port.image': 'Image', 'port.ref': 'Reference', 'port.frame': 'First frame',
+        'port.video': 'Video', 'port.audio': 'Audio', 'port.a': 'A', 'port.b': 'B', 'port.c': 'C', 'port.vector': 'Vector', 'port.score': 'Similarity',
+        'port.query': 'Query', 'port.docs': 'Documents', 'port.top': 'Top match', 'port.ranked': 'Ranked', 'port.input': 'Input', 'port.reason': 'Reason',
+        'port.value': 'Value', 'port.true': 'True', 'port.false': 'False',
+        'param.model': 'Model', 'param.system': 'System prompt', 'param.prompt': 'Instruction', 'param.size': 'Size', 'param.seconds': 'Duration',
+        'param.voice': 'Voice', 'param.rate': 'Rate', 'param.text': 'Text to read', 'param.mode': 'Method', 'param.instruction': 'Instruction',
+        'param.topN': 'Results', 'param.query': 'Query (when unlinked)', 'param.docs': 'Documents (one per line, when unlinked)',
+        'param.question': 'Question', 'param.options': 'Branches (one per line)', 'param.op': 'Rule', 'param.operand': 'Compare with', 'param.template': 'Template',
+        'ph.prompt': 'Instruction for the model; {{input}} inserts upstream content', 'ph.system': 'Optional role or style',
+        'ph.text': 'Read this when nothing is linked', 'ph.instruction': 'Transcribe this audio verbatim. Output only the transcript.',
+        'ph.question': 'e.g. What is the sentiment?', 'ph.options': 'positive\nnegative\nneutral', 'ph.template': 'Use {{a}} {{b}} {{c}}',
+        'ph.query': 'Search question', 'ph.docs': 'One candidate per line', 'ph.operand': 'Text, number, or regex',
+        'opt.auto': 'Auto', 'opt.chat': 'Multimodal model', 'opt.asr': 'ASR endpoint', 'opt.systemVoice': 'System default',
+        'op.contains': 'contains', 'op.not_contains': 'does not contain', 'op.equals': 'equals', 'op.not_equals': 'does not equal', 'op.regex': 'matches regex',
+        'op.gt': '>', 'op.gte': '≥', 'op.lt': '<', 'op.lte': '≤', 'op.len_gt': 'length >', 'op.empty': 'is empty', 'op.not_empty': 'is not empty',
+        'st.queued': 'Queued', 'st.running': 'Running', 'st.done': 'Done', 'st.skipped': 'Skipped', 'st.error': 'Error',
+        runAll: 'Run workflow', stopAll: 'Stop', addModule: 'Add module', runNode: 'Run up to this node', stopNode: 'Stop',
+        zoomIn: 'Zoom in', zoomOut: 'Zoom out', resetZoom: 'Reset to 100%', fit: 'Fit content',
+        deleteNode: 'Delete', color: 'Color', resize: 'Resize', placeholder: 'Double-click to type…',
+        hint: 'Double-click empty space to add a module · Drag from an output port to an input port to connect · Drag empty space to pan · ⌘/Ctrl + wheel to zoom · Double-click a tab to rename · Closing a tab keeps the canvas in the Library',
+        welcome: 'Welcome to the workflow canvas 👋\n\nDouble-click empty space to add a module. Drag from a colored output port on the right of a node to an input port on the left of another; colors are data types.\nRun workflow executes upstream to downstream; decision and condition nodes only let the chosen branch through.',
+        loadingModels: 'Loading models…', modelsError: 'Could not load models: {msg}', retry: 'Retry',
+        upload: 'Upload', replace: 'Replace', record: 'Record', stopRecord: 'Stop recording', uploading: 'Uploading…', micError: 'Microphone unavailable: {msg}',
+        copy: 'Copy', copied: 'Copied', openImage: 'Open in a new tab',
+        needPrompt: 'Missing input: link something or write an instruction', needUpload: 'Upload a file first', needAudio: 'Link an audio input', needText: 'No text to process',
+        needOptions: 'At least two branches are required', needValue: 'Link the value to test', needDocs: 'No candidate documents', needQuery: 'No query',
+        upstreamFailed: 'An upstream node failed', cycle: 'The workflow contains a loop', emptyResult: 'The model returned nothing', failed: 'Generation failed',
+        badLink: 'Type mismatch: {from} → {to}', loopLink: 'That link would create a loop',
+        queued: 'Queued', in_progress: 'Generating {p}%', dims: '{n} dims', chosen: 'Chose', branch: 'Took the {b} branch', interrupted: 'Interrupted',
+        emptyOutput: 'Results appear here after a run',
+        'mod.review': 'Video review', 'desc.review': 'Score sampled frames against criteria, pass / fail',
+        'port.pass': 'Pass', 'port.fail': 'Fail', 'port.report': 'Report', 'port.brief': 'Brief',
+        'param.frames': 'Frames to sample', 'param.passScore': 'Pass score (0–100)', 'param.criteria': 'Criteria (one per line, | weight, leading ! = must pass)',
+        'param.audioCheck': 'Check sound (auto-transcribe speech)', 'param.audioModel': 'Transcription model', 'port.transcript': 'Transcript',
+        audio: 'Sound', meanVol: 'mean {n} dB', peakVol: 'peak {n} dB', silenceSec: 'silence {n} s', noAudioTrack: 'This video has no audio track',
+        audioLevels: 'Sound: mean {mean} dB, peak {max} dB, silence {silence} s', transcriptFailed: 'Transcription failed: {msg}',
+        'param.autoRetry': 'Redo automatically on fail', 'param.maxRetries': 'Max redos', 'param.useFeedback': 'Add review notes to the prompt',
+        'ph.criteria': 'Sharp image | 2\nMatches the brief | 3\n!No watermark',
+        reviewPass: 'Pass', reviewFail: 'Fail', scoreOf: '{score} / pass at {pass}', attemptOf: 'attempt {n} of {total}',
+        threshold: 'pass at {n}', mustFailed: 'Must-pass items failed: {items}', suggestions: 'Suggested fix',
+        reviewing: 'Reviewing ({n}/{total})', reviewingOne: 'Reviewing…', redoing: 'Failed, regenerating ({n}/{total})',
+        needVideo: 'Link a video input', needCriteria: 'Write at least one criterion', cannotRedo: 'The video does not come from a video generation node, so it cannot be redone',
+        feedbackPrefix: '[The previous version failed review. Fix these issues in this version]',
+        boards: 'Canvases', boardName: 'Canvas', newBoard: 'New canvas', duplicateBoard: 'Duplicate this canvas', deleteBoard: 'Delete',
+        cancel: 'Cancel', confirmDelete: 'Delete "{name}"?', copySuffix: 'copy', boardRunning: 'Workflow running',
+        library: 'Library', openLibrary: 'Open library', closeLibrary: 'Close', closeTab: 'Close tab (canvas stays saved)', rename: 'Rename',
+        exportBoard: 'Export JSON', importBoard: 'Import', revealFolder: 'Show save folder', searchBoards: 'Search canvases…',
+        boardCount: '{n} total', nodeCount: '{n} nodes', opened: 'Open', noBoards: 'No canvases yet', noMatches: 'No matching canvases',
+        noOpenBoards: 'No canvas is open', loading: 'Loading…', savedIn: 'Saved in {dir}', saveFailed: 'Save failed: {msg}',
+        importInvalid: 'Not a valid canvas file', justNow: 'just now', minutesAgo: '{n} min ago', hoursAgo: '{n} h ago', daysAgo: '{n} d ago',
+      },
+    };
+
+    // ------------------------------------------------------------ helpers
+
+    const clampScale = (s) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
+    const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36);
+    function readJSON(key) { try { const raw = window.localStorage.getItem(key); return raw ? JSON.parse(raw) : undefined; } catch (_) { return undefined; } }
+    function writeJSON(key, value) { try { window.localStorage.setItem(key, JSON.stringify(value)); } catch (_) { /* quota or privacy mode */ } }
+    function tf(t, key, params) {
+      let s = t(key, params);
+      for (const [k, v] of Object.entries(params || {})) s = s.split('{' + k + '}').join(String(v));
+      return s;
+    }
+    const isSkip = (v) => !!v && v.type === 'skip';
+    function toText(v) {
+      if (!v || isSkip(v)) return '';
+      switch (v.type) {
+        case 'text': return v.text || '';
+        case 'number': return v.value == null ? '' : String(v.value);
+        case 'list': return (v.items || []).map((x) => x.text).join('\n');
+        case 'vector': return `[${v.dims}]`;
+        case 'image': return (v.urls || []).join('\n');
+        case 'audio': case 'video': return v.url || '';
+        default: return '';
+      }
+    }
+    const toList = (v) => (v && v.type === 'list' ? (v.items || []).map((x) => x.text) : lines(toText(v)));
+    const textOf = (values) => (values || []).map(toText).map((s) => s.trim()).filter(Boolean).join('\n\n');
+    const sleep = (ms, signal) => new Promise((resolve, reject) => {
+      const id = setTimeout(resolve, ms);
+      if (signal) signal.addEventListener('abort', () => { clearTimeout(id); reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); }, { once: true });
+    });
+
+    function createStore(init) {
+      let state;
+      let ready = false;
+      const subs = new Set();
+      return {
+        get() { if (!ready) { state = init(); ready = true; } return state; },
+        set(next) {
+          const cur = this.get();
+          const value = typeof next === 'function' ? next(cur) : next;
+          if (value === cur) return;
+          state = value;
+          subs.forEach((f) => f());
+        },
+        subscribe(f) { subs.add(f); return () => subs.delete(f); },
+      };
+    }
+
+    /** Port centres in world coordinates; the layout is fixed so edges never need DOM measurement. */
+    function inPortPos(n, i) { return { x: n.x, y: n.y + HEAD_H + PORT_PAD + i * ROW + ROW / 2 }; }
+    function outPortPos(n, i) {
+      if (typeOf(n) === 'note') return { x: n.x + n.w, y: n.y + n.h / 2 };
+      return { x: n.x + n.w, y: n.y + HEAD_H + PORT_PAD + i * ROW + ROW / 2 };
+    }
+    const portRows = (n) => (typeOf(n) === 'note' ? 0 : Math.max(inputsOf(n).length, outputsOf(n).length));
+
+    /** Bring older canvases (free-form nodes, port-less links) into the workflow format. */
+    function migrate(d) {
+      if (d.version === 2) return d;
+      const rename = { text: 'llm' };
+      const notes = (d.notes || []).map((n) => {
+        const type = rename[n.type] || n.type || 'note';
+        if (type === 'note') return { ...n, type };
+        const params = { ...(n.params || {}) };
+        if (n.model) params.model = n.model;
+        if (n.prompt) params.prompt = n.prompt;
+        const outputs = {};
+        if (type === 'llm' && n.output) outputs.text = { type: 'text', text: n.output };
+        if (type === 'image' && n.images && n.images.length) outputs.image = { type: 'image', urls: n.images };
+        if (type === 'video' && n.video && n.video.url) outputs.video = { type: 'video', url: n.video.url };
+        return { id: n.id, type, x: n.x, y: n.y, w: n.w, h: Math.max(n.h, (MODULES[type] || MODULES.note).size[1]), z: n.z, params, outputs, status: Object.keys(outputs).length ? 'done' : 'idle' };
+      });
+      const byId = new Map(notes.map((n) => [n.id, n]));
+      const edges = [];
+      for (const e of d.edges || []) {
+        const a = byId.get(e.from);
+        const b = byId.get(e.to);
+        if (!a || !b) continue;
+        const out = e.fromPort ? outputsOf(a).find((p) => p.id === e.fromPort) : outputsOf(a)[0];
+        const inp = e.toPort ? inputsOf(b).find((p) => p.id === e.toPort) : inputsOf(b).find((p) => out && compatible(out.type, p.type));
+        if (out && inp) edges.push({ id: e.id || uid(), from: a.id, fromPort: out.id, to: b.id, toPort: inp.id });
+      }
+      return { version: 2, notes, edges, view: d.view };
+    }
+
+    // ------------------------------------------------------------ styles
+
+    const CSS = `
+.dic-shell{display:flex;flex-direction:column;flex:1 1 auto;width:100%;height:100%;min-height:0;background:var(--dsw-alias-bg-base)}
+.dic-tabs{flex:none;display:flex;align-items:center;gap:4px;height:40px;padding:0 8px;overflow-x:auto;overflow-y:hidden;
+  border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);scrollbar-width:thin}
+.dic-tab{flex:none;display:flex;align-items:center;gap:4px;height:28px;padding:0 4px 0 6px;border-radius:8px;max-width:240px;
+  color:var(--dsw-alias-label-secondary);font-size:13px}
+.dic-tab:hover{background:var(--dsw-alias-bg-layer-2)}
+.dic-tab-active{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-weight:600}
+.dic-tab-name{border:none;background:transparent;color:inherit;font:inherit;cursor:pointer;padding:0 4px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;height:100%}
+.dic-tab-input{width:140px;height:22px;font:inherit;font-size:13px;padding:0 6px;border-radius:6px;border:1px solid var(--dsw-alias-brand-primary);
+  background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);outline:none}
+.dic-tab-mini{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 4px;border:none;border-radius:5px;
+  background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;font-weight:400;cursor:pointer;opacity:.75}
+.dic-tab-mini:hover{opacity:1;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}
+.dic-tab-mini:focus-visible,.dic-tab-name:focus-visible,.dic-tab-add:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dic-tab-confirm{font-weight:400;gap:6px;padding:0 6px}
+.dic-danger-text{color:var(--dsw-alias-state-error-primary)!important;font-weight:600}
+.dic-tab-add{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:none;border-radius:8px;
+  background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}
+.dic-tab-add:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.dic-stage{position:relative;flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+.dic-tab-lib{flex:none;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:none;border-radius:8px;background:transparent;
+  color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.dic-tab-lib:hover,.dic-tab-lib.dic-on{background:var(--dsw-alias-bg-layer-2)}
+.dic-tab-lib:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dic-lib{position:absolute;left:8px;top:8px;bottom:8px;z-index:40;width:380px;max-width:calc(100% - 16px);display:flex;flex-direction:column;gap:10px;
+  padding:12px 0 0;border-radius:12px;background:var(--dsw-alias-bg-overlay);border:1px solid var(--dsw-alias-border-l1);box-shadow:0 12px 36px rgba(0,0,0,.2);font-size:13px}
+.dic-lib-head{display:flex;align-items:center;gap:8px;padding:0 10px 0 14px}
+.dic-lib-search{margin:0 12px;flex:none}
+.dic-lib-list{flex:1;min-height:0;overflow:auto;padding:0 6px 6px}
+.dic-lib-row{display:flex;align-items:center;gap:8px;padding:8px;border-radius:8px;cursor:pointer;outline:none}
+.dic-lib-row:hover,.dic-lib-row:focus-visible{background:var(--dsw-alias-bg-layer-2)}
+.dic-lib-confirm{cursor:default;background:var(--dsw-alias-bg-layer-2)}
+.dic-lib-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.dic-lib-name{display:flex;align-items:center;gap:6px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.dic-lib-badge{font-size:10px;font-weight:400;padding:1px 6px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);border:1px solid var(--dsw-alias-border-l1)}
+.dic-lib-actions{display:flex;gap:2px;opacity:0;transition:opacity .12s}
+.dic-lib-row:hover .dic-lib-actions,.dic-lib-row:focus-within .dic-lib-actions{opacity:1}
+.dic-lib-foot{flex:none;padding:8px 14px 10px;border-top:1px solid var(--dsw-alias-border-l1);font-size:11px;color:var(--dsw-alias-label-secondary);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dic-empty-state{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--dsw-alias-label-secondary)}
+.dic-root{position:relative;flex:1 1 auto;width:100%;height:auto;min-height:0;overflow:hidden;outline:none;
+  background-color:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);user-select:none;-webkit-user-select:none;touch-action:none;cursor:default;font-size:13px}
+.dic-root.dic-panning{cursor:grabbing}
+.dic-world{position:absolute;left:0;top:0;width:0;height:0;transform-origin:0 0}
+.dic-edges{position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible;pointer-events:none;z-index:0}
+.dic-edge-hit{stroke:transparent;stroke-width:14;fill:none;pointer-events:stroke;cursor:pointer}
+.dic-edge{stroke-width:2.2;fill:none;pointer-events:none}
+.dic-edge.dic-off{stroke-dasharray:5 5;opacity:.35}
+.dic-edge.dic-sel{stroke-width:3.6}
+.dic-edge.dic-live{stroke-dasharray:6 6;animation:dic-flow .6s linear infinite}
+@keyframes dic-flow{to{stroke-dashoffset:-12}}
+.dic-node{position:absolute;box-sizing:border-box;border-radius:8px;cursor:grab;display:flex;flex-direction:column}
+.dic-note{color:#1f2328;box-shadow:0 1px 2px rgba(0,0,0,.12),0 4px 14px rgba(0,0,0,.10)}
+.dic-mod{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;box-shadow:0 2px 6px rgba(0,0,0,.06),0 8px 24px rgba(0,0,0,.08)}
+.dic-mod.st-running,.dic-mod.st-queued{border-color:var(--dsw-alias-brand-primary)}
+.dic-mod.st-error{border-color:var(--dsw-alias-state-error-primary)}
+.dic-mod.st-skipped{opacity:.55;border-style:dashed}
+.dic-node.dic-sel{box-shadow:0 0 0 2px var(--dsw-alias-brand-primary),0 6px 20px rgba(0,0,0,.18)}
+.dic-node-bar{position:absolute;left:0;bottom:100%;margin-bottom:6px;display:flex;gap:4px;align-items:center;padding:4px 6px;
+  border-radius:8px;background:var(--dsw-alias-bg-overlay);border:1px solid var(--dsw-alias-border-l1);box-shadow:0 4px 12px rgba(0,0,0,.12);white-space:nowrap}
+.dic-swatch{width:16px;height:16px;border-radius:50%;border:1px solid rgba(0,0,0,.18);padding:0;cursor:pointer}
+.dic-swatch.dic-on{box-shadow:0 0 0 2px var(--dsw-alias-brand-primary)}
+.dic-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border:none;border-radius:6px;
+  background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;padding:0}
+.dic-icon-btn:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.dic-icon-btn.dic-danger:hover{color:var(--dsw-alias-state-error-primary)}
+.dic-icon-btn:disabled{opacity:.4;cursor:default}
+.dic-text{flex:1;padding:12px 14px;font-size:14px;line-height:1.5;white-space:pre-wrap;word-break:break-word;overflow:hidden}
+.dic-text.dic-empty{opacity:.45}
+.dic-textarea{flex:1;margin:0;padding:12px 14px;font:inherit;font-size:14px;line-height:1.5;color:inherit;background:transparent;
+  border:none;outline:none;resize:none;user-select:text;-webkit-user-select:text;cursor:text}
+.dic-resize{position:absolute;right:0;bottom:0;width:16px;height:16px;cursor:nwse-resize;z-index:2;
+  background:linear-gradient(135deg,transparent 50%,rgba(127,127,127,.45) 50%,rgba(127,127,127,.45) 60%,transparent 60%,transparent 72%,rgba(127,127,127,.45) 72%,rgba(127,127,127,.45) 82%,transparent 82%);border-bottom-right-radius:8px}
+.dic-head{box-sizing:border-box;height:${HEAD_H}px;flex:none;display:flex;align-items:center;gap:8px;padding:0 8px 0 12px;font-weight:600;font-size:13px;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.dic-head-icon{display:inline-flex;width:20px;height:20px;border-radius:6px;align-items:center;justify-content:center;color:#fff;flex:none}
+.dic-head-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dic-pill{margin-left:auto;display:inline-flex;align-items:center;gap:5px;font-weight:400;font-size:11px;padding:2px 7px;border-radius:999px;
+  background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);white-space:nowrap;max-width:45%;overflow:hidden;text-overflow:ellipsis}
+.dic-pill.st-done{color:var(--dsw-alias-state-success-primary)}
+.dic-pill.st-error{color:var(--dsw-alias-state-error-primary)}
+.dic-pill.st-running,.dic-pill.st-queued{color:var(--dsw-alias-brand-primary)}
+.dic-head-spacer{margin-left:auto}
+.dic-spin{width:9px;height:9px;border-radius:50%;border:2px solid var(--dsw-alias-border-l2);border-top-color:var(--dsw-alias-brand-primary);animation:dic-spin .8s linear infinite;flex:none}
+@keyframes dic-spin{to{transform:rotate(360deg)}}
+.dic-ports{position:relative;flex:none;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.dic-port{position:absolute;height:${ROW}px;display:flex;align-items:center;gap:6px;font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap;max-width:48%}
+.dic-port.dic-pin{left:0;padding-left:12px}
+.dic-port.dic-pout{right:0;padding-right:12px;justify-content:flex-end}
+.dic-port span.dic-plabel{overflow:hidden;text-overflow:ellipsis}
+.dic-dot{position:absolute;top:50%;width:12px;height:12px;margin-top:-6px;border-radius:50%;box-sizing:border-box;border:2px solid var(--dsw-alias-bg-layer-1);cursor:crosshair;z-index:3}
+.dic-pin .dic-dot{left:-7px}
+.dic-pout .dic-dot{right:-7px}
+.dic-dot:hover{transform:scale(1.35)}
+.dic-dot.dic-hollow{background:var(--dsw-alias-bg-layer-1)!important;border-width:2px}
+.dic-note .dic-dot{right:-7px;top:50%;border-color:var(--dsw-alias-bg-base)}
+.dic-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:7px;padding:10px 12px 14px;cursor:auto}
+.dic-field{display:flex;flex-direction:column;gap:3px}
+.dic-field.dic-inline{flex-direction:row;align-items:center;gap:6px}
+.dic-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.dic-label{font-size:11px;color:var(--dsw-alias-label-secondary);flex:none}
+.dic-select,.dic-input,.dic-area{box-sizing:border-box;font:inherit;font-size:12px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);
+  border:1px solid var(--dsw-alias-border-l1);border-radius:7px;outline:none;user-select:text;-webkit-user-select:text;min-width:0}
+.dic-select{height:26px;padding:0 4px;cursor:pointer;flex:1}
+.dic-input{height:26px;padding:0 7px;flex:1}
+.dic-area{width:100%;padding:6px 8px;line-height:1.45;resize:vertical;cursor:text}
+.dic-select:focus,.dic-input:focus,.dic-area:focus{border-color:var(--dsw-alias-brand-primary)}
+.dic-meta{font-size:11px;color:var(--dsw-alias-label-secondary)}
+.dic-err{font-size:12px;color:var(--dsw-alias-state-error-primary);white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text}
+.dic-primary{height:26px;padding:0 10px;border:none;border-radius:7px;background:var(--dsw-alias-brand-primary);color:#fff;font:inherit;font-size:12px;font-weight:600;cursor:pointer}
+.dic-ghost{height:26px;padding:0 9px;border:1px solid var(--dsw-alias-border-l1);border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer}
+.dic-ghost:hover{background:var(--dsw-alias-bg-layer-2)}
+.dic-ghost.dic-rec{color:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary)}
+.dic-out{border-radius:8px;background:var(--dsw-alias-bg-layer-2);cursor:auto;min-height:44px}
+.dic-out-text{padding:8px 10px;font-size:12.5px;line-height:1.55;white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text;cursor:text}
+.dic-out-empty{display:flex;align-items:center;justify-content:center;min-height:44px;color:var(--dsw-alias-label-secondary);font-size:11px;opacity:.75;padding:0 8px;text-align:center}
+.dic-out-imgs{display:grid;grid-template-columns:1fr;gap:6px;padding:6px}
+.dic-out-imgs.dic-multi{grid-template-columns:1fr 1fr}
+.dic-out-imgs img{width:100%;height:auto;display:block;border-radius:6px;cursor:zoom-in;background:var(--dsw-alias-bg-base)}
+.dic-out video{width:100%;display:block;border-radius:8px;background:#000}
+.dic-out audio,.dic-body audio{width:100%;display:block;height:34px}
+.dic-out-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 8px 0;font-size:11px;color:var(--dsw-alias-label-secondary)}
+.dic-rank{margin:0;padding:6px 8px 8px 28px;font-size:12px;line-height:1.5}
+.dic-rank li{margin:2px 0;user-select:text;-webkit-user-select:text}
+.dic-score{color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;margin-left:6px;font-size:11px}
+.dic-big{font-size:22px;font-weight:600;padding:6px 10px;font-variant-numeric:tabular-nums}
+.dic-switch{position:relative;width:30px;height:18px;flex:none;border-radius:999px;border:none;padding:0;cursor:pointer;background:var(--dsw-alias-border-l2);transition:background .15s}
+.dic-switch.dic-on{background:var(--dsw-alias-brand-primary)}
+.dic-switch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.dic-knob{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s}
+.dic-switch.dic-on .dic-knob{transform:translateX(12px)}
+.dic-audio{margin:0 8px 6px;padding:6px 8px;border-radius:6px;background:var(--dsw-alias-bg-layer-1);display:flex;flex-direction:column;gap:4px}
+.dic-transcript{font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text;border-left:2px solid var(--dsw-alias-border-l2);padding-left:8px}
+.dic-frames{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:8px}
+.dic-frames img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:4px;cursor:zoom-in;display:block;background:#000}
+.dic-criteria{list-style:none;margin:0;padding:0 8px 6px;display:flex;flex-direction:column;gap:4px;font-size:12px;line-height:1.45}
+.dic-criteria li{display:flex;gap:8px;align-items:flex-start;user-select:text;-webkit-user-select:text}
+.dic-crit-score{flex:none;min-width:22px;text-align:center;border-radius:5px;font-weight:700;font-variant-numeric:tabular-nums;color:#fff;padding:0 3px}
+.dic-ok .dic-crit-score{background:#16a34a}
+.dic-bad .dic-crit-score{background:#dc2626}
+.dic-choice{display:inline-flex;align-items:center;gap:6px;margin:8px 8px 0;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600;color:#fff}
+.dic-preview img{max-width:100%;max-height:180px;display:block;margin:0 auto;border-radius:6px}
+.dic-toolbar{position:absolute;top:12px;left:12px;z-index:10;display:flex;gap:4px;align-items:center;padding:4px;border-radius:10px;
+  background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);box-shadow:0 2px 10px rgba(0,0,0,.08)}
+.dic-btn{display:inline-flex;align-items:center;gap:6px;height:28px;min-width:28px;justify-content:center;padding:0 9px;border:none;border-radius:7px;
+  background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;cursor:pointer}
+.dic-btn:hover{background:var(--dsw-alias-bg-layer-2)}
+.dic-btn.dic-run{background:var(--dsw-alias-brand-primary);color:#fff;font-weight:600}
+.dic-btn.dic-run:hover{filter:brightness(1.08)}
+.dic-btn.dic-run.dic-stopping{background:var(--dsw-alias-state-error-primary)}
+.dic-btn:focus-visible,.dic-icon-btn:focus-visible,.dic-swatch:focus-visible,.dic-primary:focus-visible,.dic-ghost:focus-visible,.dic-menu-item:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dic-zoom{min-width:52px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}
+.dic-sep{width:1px;height:18px;background:var(--dsw-alias-border-l1);margin:0 2px}
+.dic-hint{position:absolute;left:12px;bottom:10px;z-index:10;font-size:12px;color:var(--dsw-alias-label-secondary);pointer-events:none;
+  background:var(--dsw-alias-bg-base);padding:2px 6px;border-radius:6px;opacity:.85}
+.dic-toast{position:absolute;left:50%;top:60px;transform:translateX(-50%);z-index:30;padding:6px 12px;border-radius:8px;font-size:12px;
+  background:var(--dsw-alias-bg-overlay);border:1px solid var(--dsw-alias-border-l1);box-shadow:0 6px 18px rgba(0,0,0,.15);color:var(--dsw-alias-label-primary)}
+.dic-menu{position:absolute;z-index:20;width:440px;padding:8px;border-radius:12px;background:var(--dsw-alias-bg-overlay);
+  border:1px solid var(--dsw-alias-border-l1);box-shadow:0 8px 28px rgba(0,0,0,.18);display:grid;grid-template-columns:1fr 1fr;gap:2px 10px}
+.dic-menu-group{grid-column:span 1}
+.dic-menu-title{font-size:11px;color:var(--dsw-alias-label-secondary);padding:6px 8px 2px;font-weight:600}
+.dic-menu-item{display:flex;align-items:center;gap:8px;width:100%;padding:5px 8px;border:none;border-radius:7px;background:transparent;
+  color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;cursor:pointer;text-align:left}
+.dic-menu-item:hover{background:var(--dsw-alias-bg-layer-2)}
+.dic-menu-item small{display:block;font-size:11px;color:var(--dsw-alias-label-secondary);margin-top:1px}
+`;
+
+    // ------------------------------------------------------------ icons
+
+    const svgIcon = (size, children, extra) => h('svg', Object.assign({
+      width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+      strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+    }, extra), children);
+    const ICONS = {
+      note: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M5 4h14v11l-5 5H5z' }), h('path', { key: 'b', d: 'M14 20v-5h5' })]),
+      text: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M5 6h14M5 11h14M5 16h9' })]),
+      image: (s) => svgIcon(s, [h('rect', { key: 'a', x: 4, y: 5, width: 16, height: 14, rx: 2 }), h('circle', { key: 'b', cx: 9, cy: 10, r: 1.6 }), h('path', { key: 'c', d: 'M20 16l-5-5-8 8' })]),
+      video: (s) => svgIcon(s, [h('rect', { key: 'a', x: 3, y: 6, width: 13, height: 12, rx: 2 }), h('path', { key: 'b', d: 'M16 10l5-3v10l-5-3z' })]),
+      audio: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2' })]),
+      speech: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M4 9v6h4l5 4V5L8 9z' }), h('path', { key: 'b', d: 'M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12' })]),
+      stt: (s) => svgIcon(s, [h('rect', { key: 'a', x: 7, y: 3, width: 6, height: 11, rx: 3 }), h('path', { key: 'b', d: 'M4 11a6 6 0 0 0 12 0M10 17v4M15 19h6M15 15h6' })]),
+      vector: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M4 20L20 4M4 20l5-12M4 20l12-4' }), h('circle', { key: 'b', cx: 4, cy: 20, r: 1.5 })]),
+      rerank: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M4 6h10M4 12h7M4 18h4M17 5v14M14 16l3 3 3-3' })]),
+      decision: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M12 3v6M12 9l-6 6v6M12 9l6 6v6' }), h('circle', { key: 'b', cx: 12, cy: 9, r: 1.5 })]),
+      condition: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M12 3l8 9-8 9-8-9z' }), h('path', { key: 'b', d: 'M10 12h4' })]),
+      review: (s) => svgIcon(s, [h('rect', { key: 'a', x: 3, y: 5, width: 13, height: 12, rx: 2 }), h('path', { key: 'b', d: 'M16 9l5-3v10l-5-3' }), h('path', { key: 'c', d: 'M6.5 11l2 2 4-4' })]),
+      template: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M8 4H6a2 2 0 0 0-2 2v4l-2 2 2 2v4a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v4l2 2-2 2v4a2 2 0 0 1-2 2h-2' })]),
+      play: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M7 5l12 7-12 7z', fill: 'currentColor' })]),
+      stop: (s) => svgIcon(s, [h('rect', { key: 'a', x: 6, y: 6, width: 12, height: 12, rx: 2, fill: 'currentColor' })]),
+      plus: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M12 5v14M5 12h14' })]),
+      minus: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M5 12h14' })]),
+      fit: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5' })]),
+      trash: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M4 7h16M10 11v6M14 11v6' }), h('path', { key: 'b', d: 'M6 7l1 13h10l1-13M9 7V4h6v3' })]),
+    };
+    const iconFor = (type) => ICONS[(MODULES[type] && MODULES[type].icon) || 'note'];
+
+    function PanelIcon({ size }) {
+      return svgIcon(size || 18, [
+        h('rect', { key: 'a', x: 3, y: 4, width: 7, height: 6, rx: 1.5 }),
+        h('rect', { key: 'b', x: 14, y: 4, width: 7, height: 6, rx: 1.5 }),
+        h('rect', { key: 'c', x: 8.5, y: 15, width: 7, height: 6, rx: 1.5 }),
+        h('path', { key: 'd', d: 'M10 7h4M6.5 10v2.5h11V10M12 12.5V15' }),
+      ]);
+    }
+
+    // ------------------------------------------------------------ engine
+
+    function createEngine(store, modelStore, toastStore, t) {
+      const prefs = readJSON(PREFS_KEY) || {};
+      let current = null;
+      const runState = createStore(() => ({ running: false }));
+
+      const find = (id) => store.get().notes.find((n) => n.id === id);
+      const update = (id, patch) => store.set((d) => ({ ...d, notes: d.notes.map((n) => (n.id === id ? { ...n, ...(typeof patch === 'function' ? patch(n) : patch) } : n)) }));
+      const setParams = (id, patch) => update(id, (n) => ({ params: { ...(n.params || {}), ...patch } }));
+      const toast = (msg) => {
+        toastStore.set({ msg, at: Date.now() });
+        setTimeout(() => { if (toastStore.get().msg === msg) toastStore.set({ msg: null }); }, 2600);
+      };
+
+      function listFor(spec, params) { return typeof spec.list === 'function' ? spec.list(params || {}) : spec.list; }
+      function defaultModel(list) {
+        const m = modelStore.get();
+        const items = (m.status === 'ready' && m[list]) || [];
+        const has = (id) => !items.length || items.some((x) => x.id === id);
+        if (prefs[list] && has(prefs[list])) return prefs[list];
+        for (const id of PREFERRED[list] || []) if (has(id)) return id;
+        return items.length ? items[0].id : (PREFERRED[list] || [''])[0] || '';
+      }
+      function rememberModel(list, model) { prefs[list] = model; writeJSON(PREFS_KEY, prefs); }
+
+      let loading = null;
+      function loadModels(force) {
+        const cur = modelStore.get();
+        if (!force && (cur.status === 'ready' || loading)) return;
+        modelStore.set({ status: 'loading' });
+        loading = fetch(API + '/models')
+          .then(async (r) => { const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j; })
+          .then((j) => modelStore.set({ status: 'ready', ...j }))
+          .catch((e) => modelStore.set({ status: 'error', error: String(e.message || e) }))
+          .finally(() => { loading = null; });
+      }
+
+      async function post(path, body, signal) {
+        const res = await fetch(API + path, {
+          method: 'POST', signal,
+          headers: { 'content-type': 'application/json', 'x-infinite-canvas': '1' },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok) {
+          let msg = `${res.status}`;
+          try { const j = await res.json(); msg = j.error || msg; } catch (_) { /* not JSON */ }
+          throw new Error(msg);
+        }
+        return res;
+      }
+      const postJson = async (path, body, signal) => (await post(path, body, signal)).json();
+
+      async function uploadFile(blob, name) {
+        const data = await new Promise((resolve, reject) => {
+          const fr = new FileReader();
+          fr.onload = () => resolve(String(fr.result));
+          fr.onerror = () => reject(fr.error);
+          fr.readAsDataURL(blob);
+        });
+        return postJson('/upload', { name, mime: blob.type, data });
+      }
+
+      const modelOf = (node, list) => (node.params && node.params.model) || defaultModel(list);
+      const composePrompt = (values, instruction) => {
+        const upstream = textOf(values);
+        const own = String(instruction || '').trim();
+        if (own.includes('{{input}}')) return own.split('{{input}}').join(upstream);
+        return [upstream, own].filter(Boolean).join('\n\n');
+      };
+
+      /** A review that asked for a redo leaves its notes on the generator; append them to the prompt. */
+      const withFeedback = (node, prompt) => (prompt && node.feedback ? `${prompt}\n\n${t('feedbackPrefix')}\n${node.feedback}` : prompt);
+
+      /** Criteria lines: `text | weight`, a leading `!` marks a must-pass item. */
+      function parseCriteria(text) {
+        return lines(text).map((line) => {
+          let rest = line;
+          const must = rest.startsWith('!') || rest.startsWith('！');
+          if (must) rest = rest.slice(1).trim();
+          let weight = 1;
+          const m = /\s*[|｜]\s*(\d+(?:\.\d+)?)\s*$/.exec(rest);
+          if (m) { weight = Number(m[1]); rest = rest.slice(0, m.index).trim(); }
+          return { text: rest, weight, must };
+        }).filter((c) => c.text);
+      }
+
+      function reviewReport(r, attempt, total) {
+        const head = `${r.pass ? t('reviewPass') : t('reviewFail')} · ${tf(t, 'scoreOf', { score: r.score, pass: r.passScore })}` + (total > 1 ? ` · ${tf(t, 'attemptOf', { n: attempt, total })}` : '');
+        const a = r.audio || {};
+        const audioLine = !a.checked ? '' : !a.hasAudio ? t('noAudioTrack')
+          : [tf(t, 'audioLevels', { mean: a.meanVolume ?? '?', max: a.maxVolume ?? '?', silence: a.silenceSeconds ?? '?' }), a.transcript ? `${t('port.transcript')}：${a.transcript}` : ''].filter(Boolean).join('\n');
+        const rows = r.criteria.map((c) => `${c.score >= 6 ? '✓' : '✗'} ${c.must ? '[!] ' : ''}${c.text}（${c.score}/10）${c.comment ? `：${c.comment}` : ''}`);
+        return [head, audioLine, '', ...rows, r.summary ? `\n${r.summary}` : '', r.suggestions && !r.pass ? `\n${t('suggestions')}：${r.suggestions}` : ''].filter((x) => x !== '').join('\n');
+      }
+      const feedbackOf = (r) => [
+        ...r.criteria.filter((c) => c.score < 6 || c.must && c.score < 6).map((c) => `- ${c.text}：${c.comment || `${c.score}/10`}`),
+        r.suggestions ? `${t('suggestions')}：${r.suggestions}` : '',
+      ].filter(Boolean).join('\n');
+
+      // Each runner receives the node, its params, the non-skipped values per input port, and helpers.
+      const RUNNERS = {
+        note: ({ node }) => ({ text: { type: 'text', text: node.text || '' } }),
+        'input.image': ({ p }) => { if (!p.url) throw new Error(t('needUpload')); return { image: { type: 'image', urls: [p.url] } }; },
+        'input.audio': ({ p }) => { if (!p.url) throw new Error(t('needUpload')); return { audio: { type: 'audio', url: p.url } }; },
+
+        async llm({ node, p, inputs, signal, partial }) {
+          const prompt = composePrompt(inputs.prompt, p.prompt);
+          if (!prompt) throw new Error(t('needPrompt'));
+          const images = (inputs.image || []).flatMap((v) => v.urls || []);
+          const res = await post('/text', { model: modelOf(node, 'text'), system: p.system || undefined, prompt, images }, signal);
+          const reader = res.body.getReader();
+          const dec = new TextDecoder();
+          let buf = '';
+          let acc = '';
+          let last = 0;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, { stream: true });
+            let i;
+            while ((i = buf.indexOf('\n')) >= 0) {
+              const line = buf.slice(0, i).trim();
+              buf = buf.slice(i + 1);
+              if (!line.startsWith('data:')) continue;
+              const data = line.slice(5).trim();
+              if (!data || data === '[DONE]') continue;
+              let j;
+              try { j = JSON.parse(data); } catch (_) { continue; }
+              if (j.error) throw new Error(j.error.message || String(j.error));
+              const delta = j.choices && j.choices[0] && j.choices[0].delta;
+              if (delta && typeof delta.content === 'string' && delta.content) {
+                acc += delta.content;
+                const now = Date.now();
+                if (now - last > 60) { last = now; partial({ text: { type: 'text', text: acc } }); }
+              }
+            }
+          }
+          if (!acc) throw new Error(t('emptyResult'));
+          return { text: { type: 'text', text: acc } };
+        },
+
+        async image({ node, p, inputs, signal }) {
+          const prompt = withFeedback(node, composePrompt(inputs.prompt, p.prompt));
+          if (!prompt) throw new Error(t('needPrompt'));
+          const refs = (inputs.ref || []).flatMap((v) => v.urls || []);
+          const j = await postJson('/image', { model: modelOf(node, 'image'), prompt, size: p.size || 'auto', images: refs }, signal);
+          return { image: { type: 'image', urls: j.images || [] } };
+        },
+
+        async video({ node, p, inputs, signal, progress }) {
+          const prompt = withFeedback(node, composePrompt(inputs.prompt, p.prompt));
+          if (!prompt) throw new Error(t('needPrompt'));
+          const frame = (inputs.frame || []).flatMap((v) => v.urls || [])[0];
+          const job = await postJson('/video', { model: modelOf(node, 'video'), prompt, seconds: p.seconds || 'auto', size: p.size || 'auto', image: frame }, signal);
+          progress(t('queued'));
+          for (;;) {
+            await sleep(4000, signal);
+            const r = await fetch(`${API}/video/${encodeURIComponent(job.id)}`, { signal });
+            const s = await r.json().catch(() => ({}));
+            if (r.status === 404) throw new Error(s.error || t('failed'));
+            if (!r.ok) continue;
+            if (s.status === 'completed' && s.url) return { video: { type: 'video', url: s.url } };
+            if (s.status === 'failed') throw new Error(s.error || t('failed'));
+            progress(s.status === 'queued' ? t('queued') : tf(t, 'in_progress', { p: Math.round(s.progress || 0) }));
+          }
+        },
+
+        async speech({ node, p, inputs, signal }) {
+          const text = textOf(inputs.text) || String(p.text || '').trim();
+          if (!text) throw new Error(t('needText'));
+          const model = modelOf(node, 'tts');
+          const j = await postJson('/speech', { model, input: text, voice: p.voice || undefined, rate: model === 'local:say' ? p.rate : undefined }, signal);
+          return { audio: { type: 'audio', url: j.url } };
+        },
+
+        async stt({ node, p, inputs, signal }) {
+          const audio = (inputs.audio || [])[0];
+          if (!audio || !audio.url) throw new Error(t('needAudio'));
+          const mode = p.mode === 'asr' ? 'asr' : 'chat';
+          const j = await postJson('/transcribe', { model: modelOf(node, mode === 'asr' ? 'asr' : 'audio'), audio: audio.url, mode, instruction: p.instruction || undefined }, signal);
+          if (!j.text) throw new Error(t('emptyResult'));
+          return { text: { type: 'text', text: j.text } };
+        },
+
+        async embed({ node, inputs, signal }) {
+          const a = textOf(inputs.a);
+          const b = textOf(inputs.b);
+          if (!a) throw new Error(t('needText'));
+          const j = await postJson('/embed', { model: modelOf(node, 'embedding'), inputs: b ? [a, b] : [a] }, signal);
+          const [va, vb] = j.vectors;
+          const out = { vector: { type: 'vector', dims: j.dims, preview: va.slice(0, 6).map((x) => Number(x.toFixed(4))) }, score: SKIP };
+          if (vb) {
+            let dot = 0; let na = 0; let nb = 0;
+            for (let i = 0; i < va.length; i += 1) { dot += va[i] * vb[i]; na += va[i] * va[i]; nb += vb[i] * vb[i]; }
+            out.score = { type: 'number', value: Number((dot / Math.sqrt(na * nb)).toFixed(4)) };
+          }
+          return out;
+        },
+
+        async rerank({ node, p, inputs, signal }) {
+          const query = textOf(inputs.query) || String(p.query || '').trim();
+          if (!query) throw new Error(t('needQuery'));
+          const docs = (inputs.docs && inputs.docs.length) ? inputs.docs.flatMap(toList) : lines(p.docs);
+          if (!docs.length) throw new Error(t('needDocs'));
+          const j = await postJson('/rerank', { model: modelOf(node, 'rerank'), query, documents: docs, topN: Number(p.topN) || 3 }, signal);
+          const items = (j.results || []).map((r) => ({ text: r.text, score: Number(r.score.toFixed(4)) }));
+          return { top: items.length ? { type: 'text', text: items[0].text } : SKIP, ranked: { type: 'list', items } };
+        },
+
+        async decision({ node, p, inputs, signal }) {
+          const options = lines(p.options);
+          if (options.length < 2) throw new Error(t('needOptions'));
+          const input = textOf(inputs.input);
+          if (!input) throw new Error(t('needText'));
+          const j = await postJson('/decide', { model: modelOf(node, 'text'), question: p.question || '', options, input }, signal);
+          const out = { reason: { type: 'text', text: j.reason || '' }, __choice: { type: 'meta', index: j.index, label: j.label } };
+          options.forEach((_, i) => { out['o' + i] = i === j.index ? { type: 'text', text: input } : SKIP; });
+          return out;
+        },
+
+        condition({ p, inputs }) {
+          const value = (inputs.value || [])[0];
+          if (!value) throw new Error(t('needValue'));
+          const op = p.op || 'contains';
+          const operand = String(p.operand == null ? '' : p.operand);
+          const text = toText(value);
+          const num = value.type === 'number' ? Number(value.value) : Number.parseFloat(text);
+          const target = Number.parseFloat(operand);
+          let pass;
+          switch (op) {
+            case 'contains': pass = text.includes(operand); break;
+            case 'not_contains': pass = !text.includes(operand); break;
+            case 'equals': pass = text.trim() === operand.trim(); break;
+            case 'not_equals': pass = text.trim() !== operand.trim(); break;
+            case 'regex': try { pass = new RegExp(operand, 'i').test(text); } catch (e) { throw new Error(String(e.message)); } break;
+            case 'gt': pass = num > target; break;
+            case 'gte': pass = num >= target; break;
+            case 'lt': pass = num < target; break;
+            case 'lte': pass = num <= target; break;
+            case 'len_gt': pass = text.length > target; break;
+            case 'empty': pass = !text.trim(); break;
+            case 'not_empty': pass = !!text.trim(); break;
+            default: pass = false;
+          }
+          return { true: pass ? value : SKIP, false: pass ? SKIP : value, __choice: { type: 'meta', index: pass ? 0 : 1, label: pass ? 'true' : 'false' } };
+        },
+
+        async review({ node, p, inputs, signal, progress, regenerate }) {
+          let video = (inputs.video || [])[0];
+          if (!video || !video.url) throw new Error(t('needVideo'));
+          const criteria = parseCriteria(p.criteria);
+          if (!criteria.length) throw new Error(t('needCriteria'));
+          const brief = textOf(inputs.brief);
+          const retries = p.autoRetry ? Math.min(5, Math.max(1, Math.round(Number(p.maxRetries) || 1))) : 0;
+          const history = [];
+          let result;
+          for (let attempt = 1; ; attempt += 1) {
+            progress(retries ? tf(t, 'reviewing', { n: attempt, total: retries + 1 }) : t('reviewingOne'));
+            result = await postJson('/review', {
+              model: modelOf(node, 'vision'), video: video.url, frames: p.frames || 8, passScore: p.passScore ?? 70, criteria, brief,
+              audio: p.audioCheck !== false, audioModel: p.audioCheck !== false ? (p.audioModel || defaultModel('audio')) : undefined,
+            }, signal);
+            history.push({ attempt, score: result.score, pass: result.pass, video: video.url });
+            if (result.pass || attempt > retries) break;
+            progress(tf(t, 'redoing', { n: attempt, total: retries }));
+            try {
+              video = await regenerate('video', p.useFeedback === false ? null : feedbackOf(result));
+            } catch (e) {
+              history.push({ attempt: attempt + 1, error: String(e.message || e) });
+              break;
+            }
+          }
+          const attempts = history.filter((x) => x.score != null).length;
+          const report = reviewReport(result, attempts, retries + 1);
+          return {
+            pass: result.pass ? video : SKIP,
+            fail: result.pass ? SKIP : video,
+            report: { type: 'text', text: report },
+            score: { type: 'number', value: result.score },
+            transcript: result.audio && result.audio.transcript ? { type: 'text', text: result.audio.transcript } : SKIP,
+            __review: { type: 'meta', ...result, attempts, history },
+          };
+        },
+
+        template({ p, inputs }) {
+          const tpl = p.template == null ? '{{a}}\n\n{{b}}' : String(p.template);
+          const text = tpl.replace(/\{\{\s*([abc])\s*\}\}/g, (_, k) => textOf(inputs[k])).trim();
+          return { text: { type: 'text', text } };
+        },
+      };
+
+      /** Values per input port, and whether a gated port is connected but receives only skipped branches. */
+      function collectInputs(id) {
+        const d = store.get();
+        const node = d.notes.find((n) => n.id === id);
+        const byId = new Map(d.notes.map((n) => [n.id, n]));
+        const inputs = {};
+        let gated = false;
+        for (const port of inputsOf(node)) {
+          const edges = d.edges.filter((e) => e.to === id && e.toPort === port.id);
+          const values = edges.map((e) => {
+            const src = byId.get(e.from);
+            return src && src.outputs ? src.outputs[e.fromPort] : undefined;
+          });
+          if (port.gate && edges.length && values.every(isSkip)) gated = true;
+          inputs[port.id] = values.filter((v) => v && !isSkip(v));
+        }
+        return { inputs, gated };
+      }
+
+      async function runOne(id, signal) {
+        const node = find(id);
+        if (!node) return 'fail';
+        const { inputs, gated } = collectInputs(id);
+        if (gated) {
+          const outputs = {};
+          for (const o of outputsOf(node)) outputs[o.id] = SKIP;
+          update(id, { status: 'skipped', outputs, error: null, statusText: '' });
+          return 'ok';
+        }
+        update(id, { status: 'running', error: null, statusText: '' });
+        try {
+          const runner = RUNNERS[typeOf(node)];
+          const outputs = await runner({
+            node, p: node.params || {}, inputs, signal,
+            progress: (statusText) => update(id, { statusText }),
+            partial: (o) => update(id, (n) => ({ outputs: { ...(n.outputs || {}), ...o } })),
+            regenerate: async (portId, feedback) => {
+              const edge = store.get().edges.find((e) => e.to === id && e.toPort === portId);
+              const src = edge && find(edge.from);
+              if (!src || !['video', 'image'].includes(typeOf(src))) throw new Error(t('cannotRedo'));
+              update(src.id, { feedback: feedback || null });
+              const r = await runOne(src.id, signal);
+              update(src.id, { feedback: null });
+              const after = find(src.id);
+              if (r !== 'ok' || !after || after.status !== 'done') throw new Error((after && after.error) || t('upstreamFailed'));
+              const v = after.outputs && after.outputs[edge.fromPort];
+              if (!v || isSkip(v)) throw new Error(t('emptyResult'));
+              update(id, { status: 'running' });
+              return v;
+            },
+          });
+          update(id, { status: 'done', outputs, statusText: '', ranAt: Date.now() });
+          return 'ok';
+        } catch (e) {
+          if (e && e.name === 'AbortError') { update(id, { status: 'error', error: t('interrupted'), statusText: '' }); return 'fail'; }
+          update(id, { status: 'error', error: String((e && e.message) || e || t('failed')), statusText: '' });
+          return 'fail';
+        }
+      }
+
+      /**
+       * Run `targets` and whatever they depend on. Upstream nodes that already
+       * finished are reused unless `fresh`; source nodes always re-read their
+       * content. Independent branches run in parallel.
+       */
+      async function runGraph(targets, fresh) {
+        if (current) return;
+        const ac = new AbortController();
+        current = ac;
+        runState.set({ running: true });
+        try {
+          const d = store.get();
+          const byId = new Map(d.notes.map((n) => [n.id, n]));
+          const targetSet = new Set(targets);
+          const memo = new Map();
+          const visiting = new Set();
+          const plan = (id) => {
+            if (memo.has(id)) return memo.get(id);
+            if (visiting.has(id)) throw new Error(t('cycle'));
+            visiting.add(id);
+            const ups = [...new Set(d.edges.filter((e) => e.to === id).map((e) => e.from))].filter((x) => byId.has(x));
+            const upPromises = ups.map(plan);
+            visiting.delete(id);
+            const node = byId.get(id);
+            const reuse = !fresh && !targetSet.has(id) && !modOf(node).source && typeOf(node) !== 'note' && node.status === 'done';
+            if (!reuse) update(id, { status: 'queued', error: null });
+            const promise = (async () => {
+              const results = await Promise.all(upPromises);
+              if (reuse) return 'ok';
+              if (ac.signal.aborted) { update(id, { status: 'idle' }); return 'fail'; }
+              if (results.includes('fail')) { update(id, { status: 'error', error: t('upstreamFailed') }); return 'fail'; }
+              return runOne(id, ac.signal);
+            })();
+            memo.set(id, promise);
+            return promise;
+          };
+          let promises;
+          try {
+            promises = targets.map(plan);
+          } catch (e) {
+            toast(String(e.message || e));
+            for (const id of memo.keys()) update(id, { status: 'idle' });
+            return;
+          }
+          await Promise.all(promises);
+        } finally {
+          current = null;
+          runState.set({ running: false });
+        }
+      }
+
+      function runAll() {
+        const ids = store.get().notes.filter((n) => typeOf(n) !== 'note' || store.get().edges.some((e) => e.from === n.id)).map((n) => n.id);
+        return runGraph(ids, true);
+      }
+      const runNode = (id) => runGraph([id], false);
+      function stop() { if (current) current.abort(); }
+
+      /** A link from `from` to `to` closes a loop when `to` already reaches `from`. */
+      function wouldLoop(from, to) {
+        const edges = store.get().edges;
+        const stack = [to];
+        const seen = new Set();
+        while (stack.length) {
+          const x = stack.pop();
+          if (x === from) return true;
+          if (seen.has(x)) continue;
+          seen.add(x);
+          for (const e of edges) if (e.from === x) stack.push(e.to);
+        }
+        return false;
+      }
+
+      function connect(from, fromPort, to, toPort) {
+        const d = store.get();
+        const a = d.notes.find((n) => n.id === from);
+        const b = d.notes.find((n) => n.id === to);
+        if (!a || !b || a.id === b.id) return false;
+        const out = outputsOf(a).find((p) => p.id === fromPort);
+        const inp = inputsOf(b).find((p) => p.id === toPort);
+        if (!out || !inp) return false;
+        if (!compatible(out.type, inp.type)) { toast(tf(t, 'badLink', { from: out.type, to: inp.type })); return false; }
+        if (wouldLoop(from, to)) { toast(t('loopLink')); return false; }
+        store.set((s) => {
+          let edges = s.edges.filter((e) => !(e.from === from && e.fromPort === fromPort && e.to === to && e.toPort === toPort));
+          if (!inp.multi) edges = edges.filter((e) => !(e.to === to && e.toPort === toPort));
+          return { ...s, edges: [...edges, { id: uid(), from, fromPort, to, toPort }] };
+        });
+        return true;
+      }
+
+      function resetInterrupted() {
+        store.set((d) => (d.notes.some((n) => n.status === 'running' || n.status === 'queued')
+          ? { ...d, notes: d.notes.map((n) => (n.status === 'running' || n.status === 'queued' ? { ...n, status: n.outputs && Object.keys(n.outputs).length ? 'done' : 'idle', statusText: '' } : n)) }
+          : d));
+      }
+
+      return {
+        update, setParams, loadModels, defaultModel, rememberModel, listFor, uploadFile, runAll, runNode, stop, connect, toast,
+        runState, resetInterrupted, isRunning: () => !!current,
+      };
+    }
+
+    // ------------------------------------------------------------ fields
+
+    function ModelField({ spec, node, models, engine, t }) {
+      const p = node.params || {};
+      const list = engine.listFor(spec, p);
+      const value = p[spec.key] || engine.defaultModel(list);
+      if (models.status === 'loading' || models.status === 'idle') return h('span', { className: 'dic-meta' }, t('loadingModels'));
+      if (models.status === 'error') {
+        return h('div', { className: 'dic-row' },
+          h('span', { className: 'dic-err', style: { flex: 1 } }, tf(t, 'modelsError', { msg: models.error })),
+          h('button', { type: 'button', className: 'dic-ghost', onClick: () => engine.loadModels(true) }, t('retry')));
+      }
+      const items = models[list] || [];
+      const groups = new Map();
+      for (const m of items) {
+        const provider = m.id.includes(':') ? m.id.split(':')[0] : m.id.split('/')[0];
+        if (!groups.has(provider)) groups.set(provider, []);
+        groups.get(provider).push(m);
+      }
+      const known = items.some((m) => m.id === value);
+      return h('div', { className: 'dic-field dic-inline' },
+        h('span', { className: 'dic-label' }, t('param.' + spec.key)),
+        h('select', {
+          className: 'dic-select', value, title: value,
+          onChange: (e) => { engine.rememberModel(list, e.target.value); engine.setParams(node.id, { [spec.key]: e.target.value }); },
+        },
+        known || !value ? null : h('option', { value }, value),
+        [...groups.entries()].map(([provider, ms]) => h('optgroup', { key: provider, label: provider },
+          ms.map((m) => h('option', { key: m.id, value: m.id }, m.name))))));
+    }
+
+    function VoiceField({ node, models, engine, t }) {
+      const p = node.params || {};
+      const model = p.model || engine.defaultModel('tts');
+      if (model !== 'local:say') {
+        return h('div', { className: 'dic-field dic-inline' },
+          h('span', { className: 'dic-label' }, t('param.voice')),
+          h('input', { className: 'dic-input', value: p.voice || '', placeholder: 'alloy', onChange: (e) => engine.setParams(node.id, { voice: e.target.value }) }));
+      }
+      const voices = (models.voices || []).slice().sort((a, b) => {
+        const rank = (v) => (v.lang.startsWith('zh') ? 0 : v.lang.startsWith('en') ? 1 : 2);
+        return rank(a) - rank(b) || a.lang.localeCompare(b.lang) || a.id.localeCompare(b.id);
+      });
+      const byLang = new Map();
+      for (const v of voices) { if (!byLang.has(v.lang)) byLang.set(v.lang, []); byLang.get(v.lang).push(v); }
+      return h('div', { className: 'dic-field dic-inline' },
+        h('span', { className: 'dic-label' }, t('param.voice')),
+        h('select', { className: 'dic-select', value: p.voice || '', onChange: (e) => engine.setParams(node.id, { voice: e.target.value }) },
+          h('option', { value: '' }, t('opt.systemVoice')),
+          [...byLang.entries()].map(([lang, vs]) => h('optgroup', { key: lang, label: lang }, vs.map((v) => h('option', { key: v.id, value: v.id }, v.id))))));
+    }
+
+    function UploadField({ spec, node, engine, t }) {
+      const p = node.params || {};
+      const fileRef = useRef(null);
+      const recRef = useRef(null);
+      const [busy, setBusy] = useState(false);
+      const [recording, setRecording] = useState(false);
+      const [error, setError] = useState(null);
+
+      const send = async (blob, name) => {
+        setBusy(true);
+        setError(null);
+        try {
+          const j = await engine.uploadFile(blob, name);
+          engine.setParams(node.id, { url: j.url, name });
+          engine.update(node.id, { status: 'idle', outputs: {}, error: null });
+        } catch (e) { setError(String(e.message || e)); } finally { setBusy(false); }
+      };
+      const onFile = (e) => {
+        const f = e.target.files && e.target.files[0];
+        e.target.value = '';
+        if (f) send(f, f.name);
+      };
+      const toggleRecord = async () => {
+        if (recording && recRef.current) { recRef.current.stop(); return; }
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const rec = new MediaRecorder(stream);
+          const chunks = [];
+          rec.ondataavailable = (ev) => { if (ev.data.size) chunks.push(ev.data); };
+          rec.onstop = () => {
+            stream.getTracks().forEach((tr) => tr.stop());
+            setRecording(false);
+            recRef.current = null;
+            const type = rec.mimeType || 'audio/webm';
+            send(new Blob(chunks, { type }), `recording.${type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm'}`);
+          };
+          rec.start();
+          recRef.current = rec;
+          setRecording(true);
+        } catch (e) { setError(tf(t, 'micError', { msg: String(e.message || e) })); }
+      };
+      useEffect(() => () => { if (recRef.current) recRef.current.stop(); }, []);
+
+      return h('div', { className: 'dic-field' },
+        p.url ? h('div', { className: 'dic-preview' },
+          spec.media === 'image' ? h('img', { src: p.url, alt: p.name || '', draggable: false }) : h('audio', { src: p.url, controls: true, preload: 'metadata' })) : null,
+        h('div', { className: 'dic-row' },
+          h('input', { ref: fileRef, type: 'file', accept: spec.accept, style: { display: 'none' }, onChange: onFile }),
+          h('button', { type: 'button', className: 'dic-ghost', disabled: busy || recording, onClick: () => fileRef.current && fileRef.current.click() }, busy ? t('uploading') : (p.url ? t('replace') : t('upload'))),
+          spec.record ? h('button', { type: 'button', className: 'dic-ghost' + (recording ? ' dic-rec' : ''), disabled: busy, onClick: toggleRecord }, recording ? t('stopRecord') : t('record')) : null,
+          p.name ? h('span', { className: 'dic-meta', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 120 } }, p.name) : null),
+        error ? h('div', { className: 'dic-err' }, error) : null);
+    }
+
+    function ParamField({ spec, node, models, engine, t }) {
+      const p = node.params || {};
+      if (spec.show && !spec.show(p)) return null;
+      const set = (v) => engine.setParams(node.id, { [spec.key]: v });
+      const label = t('param.' + spec.key);
+      const stop = (e) => e.stopPropagation();
+      switch (spec.kind) {
+        case 'model': return h(ModelField, { spec, node, models, engine, t });
+        case 'voice': return h(VoiceField, { node, models, engine, t });
+        case 'upload': return h(UploadField, { spec, node, engine, t });
+        case 'select': {
+          const optLabel = (o) => (spec.key === 'op' ? t('op.' + o) : (o === 'auto' || o === 'chat' || o === 'asr') ? t('opt.' + o) : o);
+          return h('div', { className: 'dic-field dic-inline' },
+            h('span', { className: 'dic-label' }, label),
+            h('select', {
+              className: 'dic-select', value: p[spec.key] || spec.options[0],
+              onChange: (e) => {
+                const v = e.target.value;
+                if (spec.key === 'mode') engine.setParams(node.id, { mode: v, model: engine.defaultModel(v === 'asr' ? 'asr' : 'audio') });
+                else set(v);
+              },
+            }, spec.options.map((o) => h('option', { key: o, value: o }, optLabel(o)))));
+        }
+        case 'number':
+          return h('div', { className: 'dic-field dic-inline' },
+            h('span', { className: 'dic-label' }, label),
+            h('input', { className: 'dic-input', type: 'number', min: spec.min, max: spec.max, step: spec.step, value: p[spec.key] == null ? '' : p[spec.key], onChange: (e) => set(e.target.value === '' ? undefined : Number(e.target.value)), onKeyDown: stop }));
+        case 'text':
+          return h('div', { className: 'dic-field dic-inline' },
+            h('span', { className: 'dic-label' }, label),
+            h('input', { className: 'dic-input', value: p[spec.key] || '', placeholder: t('ph.' + spec.key), onChange: (e) => set(e.target.value), onKeyDown: stop }));
+        case 'toggle': {
+          const on = p[spec.key] == null ? !!spec.default : !!p[spec.key];
+          return h('div', { className: 'dic-field dic-inline' },
+            h('button', {
+              type: 'button', role: 'switch', 'aria-checked': on, className: 'dic-switch' + (on ? ' dic-on' : ''),
+              onClick: () => set(!on),
+            }, h('span', { className: 'dic-knob' })),
+            h('span', { className: 'dic-label', style: { color: 'var(--dsw-alias-label-primary)' } }, label));
+        }
+        case 'textarea':
+        default:
+          return h('div', { className: 'dic-field' },
+            h('span', { className: 'dic-label' }, label),
+            h('textarea', {
+              className: 'dic-area', rows: spec.rows || 3, value: p[spec.key] || '', placeholder: t('ph.' + spec.key),
+              onChange: (e) => set(e.target.value),
+              onKeyDown: (e) => { e.stopPropagation(); if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); engine.runNode(node.id); } },
+            }));
+      }
+    }
+
+    // ------------------------------------------------------------ outputs
+
+    function CopyButton({ text, t }) {
+      const [done, setDone] = useState(false);
+      return h('button', {
+        type: 'button', className: 'dic-icon-btn', style: { width: 'auto', padding: '0 6px', fontSize: 11 },
+        onClick: () => { navigator.clipboard && navigator.clipboard.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1200); }); },
+      }, done ? t('copied') : t('copy'));
+    }
+
+    function ValueView({ value, label, t }) {
+      if (!value || isSkip(value)) return null;
+      switch (value.type) {
+        case 'text':
+          return h('div', { className: 'dic-out dic-scroll' },
+            h('div', { className: 'dic-out-head' }, h('span', null, label), value.text ? h(CopyButton, { text: value.text, t }) : null),
+            h('div', { className: 'dic-out-text' }, value.text));
+        case 'image': {
+          const urls = value.urls || [];
+          return h('div', { className: 'dic-out' }, h('div', { className: 'dic-out-imgs' + (urls.length > 1 ? ' dic-multi' : '') },
+            urls.map((src) => h('img', { key: src, src, title: t('openImage'), draggable: false, onClick: () => window.open(src, '_blank', 'noopener') }))));
+        }
+        case 'video': return h('div', { className: 'dic-out' }, h('video', { src: value.url, controls: true, loop: true, playsInline: true, preload: 'metadata' }));
+        case 'audio': return h('div', { className: 'dic-out', style: { padding: 6 } }, h('audio', { src: value.url, controls: true, preload: 'metadata' }));
+        case 'number': return h('div', { className: 'dic-out' }, h('div', { className: 'dic-out-head' }, label), h('div', { className: 'dic-big' }, String(value.value)));
+        case 'vector':
+          return h('div', { className: 'dic-out' }, h('div', { className: 'dic-out-head' }, label),
+            h('div', { className: 'dic-out-text' }, `${tf(t, 'dims', { n: value.dims })} · [${(value.preview || []).join(', ')}, …]`));
+        case 'list':
+          return h('div', { className: 'dic-out dic-scroll' }, h('div', { className: 'dic-out-head' }, label),
+            h('ol', { className: 'dic-rank' }, (value.items || []).map((it, i) => h('li', { key: i }, it.text, it.score != null ? h('span', { className: 'dic-score' }, it.score) : null))));
+        default: return null;
+      }
+    }
+
+    function AudioSummary({ audio, t }) {
+      if (!audio.hasAudio) return h('div', { className: 'dic-audio dic-meta' }, ICONS.speech(13), t('noAudioTrack'));
+      const clip = audio.maxVolume != null && audio.maxVolume > -1;
+      return h('div', { className: 'dic-audio' },
+        h('div', { className: 'dic-row', style: { gap: 10 } },
+          h('span', { className: 'dic-meta', style: { display: 'inline-flex', alignItems: 'center', gap: 4 } }, ICONS.speech(13), t('audio')),
+          h('span', { className: 'dic-meta' }, tf(t, 'meanVol', { n: audio.meanVolume ?? '?' })),
+          h('span', { className: 'dic-meta', style: clip ? { color: 'var(--dsw-alias-state-error-primary)', fontWeight: 600 } : undefined }, tf(t, 'peakVol', { n: audio.maxVolume ?? '?' })),
+          h('span', { className: 'dic-meta' }, tf(t, 'silenceSec', { n: audio.silenceSeconds ?? 0 }))),
+        audio.transcript ? h('div', { className: 'dic-transcript' }, audio.transcript) : null,
+        audio.transcriptError ? h('div', { className: 'dic-err' }, tf(t, 'transcriptFailed', { msg: audio.transcriptError })) : null,
+        audio.levelsError ? h('div', { className: 'dic-err' }, audio.levelsError) : null);
+    }
+
+    function Outputs({ node, t }) {
+      const type = typeOf(node);
+      const outs = node.outputs || {};
+      const mod = modOf(node);
+      if (mod.source) return null;
+      const choice = outs.__choice;
+      const blocks = [];
+      if (choice && type === 'decision') {
+        blocks.push(h('div', { key: 'choice', className: 'dic-out' },
+          h('span', { className: 'dic-choice', style: { background: mod.color } }, `${t('chosen')} → ${choice.label}`),
+          outs.reason && outs.reason.text ? h('div', { className: 'dic-out-text' }, outs.reason.text) : null));
+      } else if (outs.__review && type === 'review') {
+        const r = outs.__review;
+        blocks.push(h('div', { key: 'review', className: 'dic-out' },
+          h('div', { className: 'dic-row', style: { padding: '8px 8px 0' } },
+            h('span', { className: 'dic-choice', style: { margin: 0, background: r.pass ? '#16a34a' : '#dc2626' } }, r.pass ? t('reviewPass') : t('reviewFail')),
+            h('span', { className: 'dic-big', style: { padding: 0, fontSize: 18 } }, r.score),
+            h('span', { className: 'dic-meta' }, `/ 100 · ${tf(t, 'threshold', { n: r.passScore })}`),
+            r.history && r.history.length > 1 ? h('span', { className: 'dic-meta' }, ' · ' + r.history.filter((x) => x.score != null).map((x) => x.score).join(' → ')) : null),
+          r.mustFailed && r.mustFailed.length ? h('div', { className: 'dic-err', style: { padding: '4px 10px 0' } }, tf(t, 'mustFailed', { items: r.mustFailed.join('、') })) : null,
+          h('div', { className: 'dic-frames' }, (r.frames || []).map((f) => h('img', { key: f.url, src: f.url, title: `${f.time}s`, draggable: false, onClick: () => window.open(f.url, '_blank', 'noopener') }))),
+          r.audio && r.audio.checked ? h(AudioSummary, { audio: r.audio, t }) : null,
+          h('ul', { className: 'dic-criteria' }, (r.criteria || []).map((c, i) => h('li', { key: i, className: c.score >= 6 ? 'dic-ok' : 'dic-bad' },
+            h('span', { className: 'dic-crit-score' }, c.score),
+            h('span', null, h('b', null, (c.must ? '! ' : '') + c.text), c.comment ? h('span', { className: 'dic-meta' }, ' — ' + c.comment) : null)))),
+          r.summary ? h('div', { className: 'dic-out-text' }, r.summary) : null,
+          !r.pass && r.suggestions ? h('div', { className: 'dic-out-text' }, h('b', null, t('suggestions') + '：'), r.suggestions) : null,
+          (r.history || []).filter((x) => x.error).map((x, i) => h('div', { key: 'e' + i, className: 'dic-err', style: { padding: '0 10px 8px' } }, x.error))));
+        const v = outs.pass && !isSkip(outs.pass) ? outs.pass : outs.fail;
+        if (v && !isSkip(v)) blocks.push(h(ValueView, { key: 'video', value: v, t }));
+      } else if (choice && type === 'condition') {
+        blocks.push(h('div', { key: 'choice', className: 'dic-out' },
+          h('span', { className: 'dic-choice', style: { background: choice.index === 0 ? '#16a34a' : '#64748b' } }, tf(t, 'branch', { b: t('port.' + choice.label) }))));
+      } else {
+        for (const port of outputsOf(node)) {
+          const v = outs[port.id];
+          if (v && !isSkip(v)) blocks.push(h(ValueView, { key: port.id, value: v, label: port.label || t('port.' + port.id), t }));
+        }
+      }
+      if (!blocks.length) return h('div', { className: 'dic-out' }, h('div', { className: 'dic-out-empty' }, t('emptyOutput')));
+      return h(React.Fragment, null, blocks);
+    }
+
+    // ------------------------------------------------------------ nodes
+
+    function StatusPill({ node, t }) {
+      const st = node.status || 'idle';
+      if (st === 'idle') return h('span', { className: 'dic-head-spacer' });
+      const text = (st === 'running' && node.statusText) || t('st.' + st);
+      return h('span', { className: 'dic-pill st-' + st, title: node.error || text },
+        st === 'running' || st === 'queued' ? h('span', { className: 'dic-spin' }) : null, text);
+    }
+
+    function PortDot({ node, port, side, index, color, connected, onDown }) {
+      return h('span', {
+        className: 'dic-dot' + (connected ? '' : ' dic-hollow'),
+        style: { background: color, borderColor: connected ? undefined : color },
+        title: `${port.label || port.id} · ${port.type}`,
+        onPointerDown: (e) => onDown(e, node, side, port, index),
+      });
+    }
+
+    function ModuleNode(props) {
+      const { node, t, selected, models, engine, connected, running } = props;
+      const type = typeOf(node);
+      const mod = modOf(node);
+      const ins = inputsOf(node);
+      const outs = outputsOf(node);
+      const rows = portRows(node);
+      const st = node.status || 'idle';
+      return h('div', {
+        className: `dic-node dic-mod st-${st}` + (selected ? ' dic-sel' : ''),
+        style: { left: node.x, top: node.y, width: node.w, height: node.h, zIndex: node.z || 1 },
+        onPointerDown: (e) => props.onPointerDownBody(e, node),
+      },
+      selected ? h('div', { className: 'dic-node-bar', onPointerDown: (e) => e.stopPropagation() },
+        h('button', { type: 'button', className: 'dic-icon-btn dic-danger', title: t('deleteNode'), 'aria-label': t('deleteNode'), onClick: () => props.onDelete(node.id) }, ICONS.trash(15))) : null,
+      h('div', { className: 'dic-head' },
+        h('span', { className: 'dic-head-icon', style: { background: mod.color } }, iconFor(type)(13)),
+        h('span', { className: 'dic-head-title' }, t('mod.' + type)),
+        h(StatusPill, { node, t }),
+        h('button', {
+          type: 'button', className: 'dic-icon-btn', title: t('runNode'), 'aria-label': t('runNode'), disabled: running,
+          onClick: () => engine.runNode(node.id),
+        }, ICONS.play(13))),
+      rows ? h('div', { className: 'dic-ports', style: { height: rows * ROW + PORT_PAD * 2 } },
+        ins.map((port, i) => h('div', { key: 'i' + port.id, className: 'dic-port dic-pin', style: { top: PORT_PAD + i * ROW } },
+          h(PortDot, { node, port, side: 'in', index: i, color: TYPE_COLORS[port.type], connected: connected.has(`${node.id}:in:${port.id}`), onDown: props.onPortDown }),
+          h('span', { className: 'dic-plabel' }, port.label || t('port.' + port.id)))),
+        outs.map((port, i) => h('div', { key: 'o' + port.id, className: 'dic-port dic-pout', style: { top: PORT_PAD + i * ROW } },
+          h('span', { className: 'dic-plabel' }, port.label || t('port.' + port.id)),
+          h(PortDot, { node, port, side: 'out', index: i, color: TYPE_COLORS[port.type], connected: connected.has(`${node.id}:out:${port.id}`), onDown: props.onPortDown })))) : null,
+      h('div', { className: 'dic-body dic-scroll' },
+        (mod.params || []).map((spec) => h(ParamField, { key: spec.key, spec, node, models, engine, t })),
+        node.error ? h('div', { className: 'dic-err' }, node.error) : null,
+        h(Outputs, { node, t })),
+      h('div', { className: 'dic-resize', title: t('resize'), onPointerDown: (e) => props.onPointerDownResize(e, node) }));
+    }
+
+    function NoteNode(props) {
+      const { node, t, selected, editing, connected } = props;
+      const port = outputsOf(node)[0];
+      return h('div', {
+        className: 'dic-node dic-note' + (selected ? ' dic-sel' : ''),
+        style: { left: node.x, top: node.y, width: node.w, height: node.h, background: node.color, zIndex: node.z || 1 },
+        onPointerDown: (e) => props.onPointerDownBody(e, node),
+        onDoubleClick: (e) => { e.stopPropagation(); props.onEdit(node.id); },
+      },
+      selected && !editing ? h('div', { className: 'dic-node-bar', onPointerDown: (e) => e.stopPropagation(), onDoubleClick: (e) => e.stopPropagation() },
+        COLORS.map((c) => h('button', {
+          key: c, type: 'button', className: 'dic-swatch' + (c === node.color ? ' dic-on' : ''),
+          style: { background: c }, title: t('color'), 'aria-label': t('color') + ' ' + c,
+          onClick: () => props.engine.update(node.id, { color: c }),
+        })),
+        h('span', { className: 'dic-sep' }),
+        h('button', { type: 'button', className: 'dic-icon-btn dic-danger', title: t('deleteNode'), 'aria-label': t('deleteNode'), onClick: () => props.onDelete(node.id) }, ICONS.trash(15))) : null,
+      editing
+        ? h('textarea', {
+          className: 'dic-textarea', autoFocus: true, value: node.text || '',
+          onChange: (e) => props.engine.update(node.id, { text: e.target.value }),
+          onBlur: props.onEndEdit,
+          onPointerDown: (e) => e.stopPropagation(),
+          onKeyDown: (e) => { e.stopPropagation(); if (e.key === 'Escape') e.currentTarget.blur(); },
+          onFocus: (e) => { const el = e.currentTarget; el.setSelectionRange(el.value.length, el.value.length); },
+        })
+        : h('div', { className: 'dic-text' + (node.text ? '' : ' dic-empty') }, node.text || t('placeholder')),
+      h(PortDot, { node, port, side: 'out', index: 0, color: TYPE_COLORS.text, connected: connected.has(`${node.id}:out:text`), onDown: props.onPortDown }),
+      h('div', { className: 'dic-resize', title: t('resize'), onPointerDown: (e) => props.onPointerDownResize(e, node) }));
+    }
+
+    // ------------------------------------------------------------ page
+
+    const INTERACTIVE = 'textarea,select,input,button,video,audio,a,.dic-out,.dic-node-bar,.dic-dot,.dic-body';
+
+    function ModuleMenu({ style, t, onPick }) {
+      const stop = (e) => e.stopPropagation();
+      return h('div', { className: 'dic-menu', role: 'menu', style, onPointerDown: stop, onDoubleClick: stop, onWheel: stop },
+        GROUPS.map(([group, types]) => h('div', { key: group, className: 'dic-menu-group' },
+          h('div', { className: 'dic-menu-title' }, t('group.' + group)),
+          types.map((type, i) => h('button', {
+            key: type, type: 'button', role: 'menuitem', className: 'dic-menu-item', autoFocus: group === 'input' && i === 0,
+            onClick: () => onPick(type),
+          },
+          h('span', { className: 'dic-head-icon', style: { background: MODULES[type].color } }, iconFor(type)(13)),
+          h('span', null, t('mod.' + type), h('small', null, t('desc.' + type))))))));
+    }
+
+    function CanvasPage({ t, store, modelStore, toastStore, engine }) {
+      const doc = useSyncExternalStore(store.subscribe, () => store.get());
+      const models = useSyncExternalStore(modelStore.subscribe, () => modelStore.get());
+      const toast = useSyncExternalStore(toastStore.subscribe, () => toastStore.get());
+      const runState = useSyncExternalStore(engine.runState.subscribe, () => engine.runState.get());
+      const setDoc = store.set.bind(store);
+      const [selected, setSelected] = useState(null);
+      const [editing, setEditing] = useState(null);
+      const [linkDraft, setLinkDraft] = useState(null);
+      const [panning, setPanning] = useState(false);
+      const [menu, setMenu] = useState(null);
+      const rootRef = useRef(null);
+      const dragRef = useRef(null);
+
+      useEffect(() => { engine.loadModels(false); }, [engine]);
+
+      const toWorld = (cx, cy) => {
+        const r = rootRef.current.getBoundingClientRect();
+        const v = store.get().view;
+        return { x: (cx - r.left - v.x) / v.scale, y: (cy - r.top - v.y) / v.scale };
+      };
+
+      const zoomAt = useCallback((sx, sy, factor) => {
+        store.set((d) => {
+          const v = d.view;
+          const s = clampScale(v.scale * factor);
+          const k = s / v.scale;
+          return { ...d, view: { scale: s, x: sx - (sx - v.x) * k, y: sy - (sy - v.y) * k } };
+        });
+      }, [store]);
+
+      useEffect(() => {
+        const el = rootRef.current;
+        if (!el) return undefined;
+        const onWheel = (e) => {
+          const zoom = e.ctrlKey || e.metaKey;
+          if (!zoom && e.target instanceof Element) {
+            if (e.target.closest('.dic-menu')) return;
+            let s = e.target.closest('textarea,.dic-scroll,select');
+            while (s) {
+              if (s.scrollHeight > s.clientHeight + 1) return;
+              s = s.parentElement && s.parentElement.closest('.dic-scroll');
+            }
+          }
+          e.preventDefault();
+          const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1;
+          const r = el.getBoundingClientRect();
+          if (zoom) {
+            zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * unit * 0.01));
+          } else {
+            const dx = (e.shiftKey && e.deltaX === 0 ? e.deltaY : e.deltaX) * unit;
+            const dy = (e.shiftKey && e.deltaX === 0 ? 0 : e.deltaY) * unit;
+            store.set((d) => ({ ...d, view: { ...d.view, x: d.view.x - dx, y: d.view.y - dy } }));
+          }
+        };
+        el.addEventListener('wheel', onWheel, { passive: false });
+        return () => el.removeEventListener('wheel', onWheel);
+      }, [zoomAt, store]);
+
+      const topZ = () => store.get().notes.reduce((m, n) => Math.max(m, n.z || 1), 0);
+
+      const deleteNode = (id) => {
+        setDoc((d) => ({ ...d, notes: d.notes.filter((n) => n.id !== id), edges: d.edges.filter((e) => e.from !== id && e.to !== id) }));
+        setSelected(null);
+        setEditing(null);
+      };
+      const deleteEdge = (id) => {
+        setDoc((d) => ({ ...d, edges: d.edges.filter((e) => e.id !== id) }));
+        setSelected(null);
+      };
+
+      const addNodeAt = (type, wx, wy) => {
+        const [w, hh] = MODULES[type].size;
+        const node = { id: uid(), type, x: Math.round(wx - w / 2), y: Math.round(wy - 30), w, h: hh, z: topZ() + 1, status: 'idle', outputs: {} };
+        if (type === 'note') { node.text = ''; node.color = COLORS[0]; } else {
+          node.params = { ...(DEFAULT_PARAMS[type] || {}) };
+          const modelSpec = (MODULES[type].params || []).find((s) => s.kind === 'model');
+          if (modelSpec) node.params.model = engine.defaultModel(engine.listFor(modelSpec, node.params));
+        }
+        setDoc((d) => ({ ...d, notes: [...d.notes, node] }));
+        setSelected({ kind: 'node', id: node.id });
+        setEditing(type === 'note' ? node.id : null);
+        setMenu(null);
+      };
+      const addNodeCenter = (type) => {
+        const el = rootRef.current;
+        const v = store.get().view;
+        const jitter = (Math.random() - 0.5) * 80;
+        addNodeAt(type, (el.clientWidth / 2 - v.x) / v.scale + jitter, (el.clientHeight / 3 - v.y) / v.scale + jitter);
+      };
+
+      const fit = () => {
+        const el = rootRef.current;
+        const notes = store.get().notes;
+        if (!notes.length) { setDoc((d) => ({ ...d, view: { x: 80, y: 80, scale: 1 } })); return; }
+        const minX = Math.min(...notes.map((n) => n.x));
+        const minY = Math.min(...notes.map((n) => n.y));
+        const maxX = Math.max(...notes.map((n) => n.x + n.w));
+        const maxY = Math.max(...notes.map((n) => n.y + n.h));
+        const pad = 80;
+        const s = clampScale(Math.min(el.clientWidth / (maxX - minX + pad * 2), el.clientHeight / (maxY - minY + pad * 2), 1.2));
+        setDoc((d) => ({ ...d, view: { scale: s, x: el.clientWidth / 2 - ((minX + maxX) / 2) * s, y: el.clientHeight / 2 - ((minY + maxY) / 2) * s } }));
+      };
+
+      const capture = (e) => { try { rootRef.current.setPointerCapture(e.pointerId); } catch (_) { /* pointer gone */ } };
+      const focusRoot = () => rootRef.current && rootRef.current.focus({ preventScroll: true });
+
+      const onRootPointerDown = (e) => {
+        if (e.button === 1 || (e.button === 0 && e.target === rootRef.current)) {
+          if (e.button === 0) { setSelected(null); setEditing(null); setMenu(null); }
+          focusRoot();
+          e.preventDefault();
+          const v = store.get().view;
+          dragRef.current = { type: 'pan', sx: e.clientX, sy: e.clientY, ox: v.x, oy: v.y };
+          setPanning(true);
+          capture(e);
+        }
+      };
+
+      const onNodePointerDown = (e, node) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        setMenu(null);
+        if (editing === node.id) return;
+        if (editing) setEditing(null);
+        setSelected({ kind: 'node', id: node.id });
+        if ((node.z || 1) < topZ()) engine.update(node.id, { z: topZ() + 1 });
+        if (e.target instanceof Element && e.target.closest(INTERACTIVE)) return;
+        focusRoot();
+        dragRef.current = { type: 'move', id: node.id, start: toWorld(e.clientX, e.clientY), ox: node.x, oy: node.y };
+        capture(e);
+      };
+      const onResizePointerDown = (e, node) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        setSelected({ kind: 'node', id: node.id });
+        dragRef.current = { type: 'resize', id: node.id, start: toWorld(e.clientX, e.clientY), ow: node.w, oh: node.h };
+        capture(e);
+      };
+
+      /** Dragging an output starts a link; dragging a connected input picks its link back up. */
+      const onPortDown = (e, node, side, port, index) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        e.preventDefault();
+        setMenu(null);
+        let from = { id: node.id, port: port.id, index, type: port.type };
+        if (side === 'in') {
+          const d = store.get();
+          const edge = [...d.edges].reverse().find((x) => x.to === node.id && x.toPort === port.id);
+          if (!edge) return;
+          const src = d.notes.find((n) => n.id === edge.from);
+          const outs = src ? outputsOf(src) : [];
+          const idx = outs.findIndex((p) => p.id === edge.fromPort);
+          if (!src || idx < 0) return;
+          from = { id: src.id, port: edge.fromPort, index: idx, type: outs[idx].type };
+          setDoc((s) => ({ ...s, edges: s.edges.filter((x) => x.id !== edge.id) }));
+        }
+        const p = toWorld(e.clientX, e.clientY);
+        dragRef.current = { type: 'link', from };
+        setLinkDraft({ from, x: p.x, y: p.y });
+        capture(e);
+      };
+
+      const onPointerMove = (e) => {
+        const drag = dragRef.current;
+        if (!drag) return;
+        if (drag.type === 'pan') {
+          const x = drag.ox + e.clientX - drag.sx;
+          const y = drag.oy + e.clientY - drag.sy;
+          setDoc((d) => ({ ...d, view: { ...d.view, x, y } }));
+          return;
+        }
+        const p = toWorld(e.clientX, e.clientY);
+        if (drag.type === 'move') {
+          engine.update(drag.id, { x: Math.round(drag.ox + p.x - drag.start.x), y: Math.round(drag.oy + p.y - drag.start.y) });
+        } else if (drag.type === 'resize') {
+          engine.update(drag.id, { w: Math.max(200, Math.round(drag.ow + p.x - drag.start.x)), h: Math.max(120, Math.round(drag.oh + p.y - drag.start.y)) });
+        } else if (drag.type === 'link') {
+          setLinkDraft({ from: drag.from, x: p.x, y: p.y });
+        }
+      };
+
+      const onPointerUp = (e) => {
+        const drag = dragRef.current;
+        dragRef.current = null;
+        setPanning(false);
+        if (!drag || drag.type !== 'link') return;
+        setLinkDraft(null);
+        const p = toWorld(e.clientX, e.clientY);
+        const notes = store.get().notes;
+        const radius = 16 / Math.min(1, store.get().view.scale);
+        let best = null;
+        for (const n of notes) {
+          if (n.id === drag.from.id) continue;
+          inputsOf(n).forEach((port, i) => {
+            const pos = inPortPos(n, i);
+            const dist = Math.hypot(pos.x - p.x, pos.y - p.y);
+            if (dist < radius && (!best || dist < best.dist)) best = { node: n, port, dist };
+          });
+        }
+        if (!best) {
+          const target = [...notes].sort((a, b) => (b.z || 1) - (a.z || 1))
+            .find((n) => n.id !== drag.from.id && p.x >= n.x && p.x <= n.x + n.w && p.y >= n.y && p.y <= n.y + n.h);
+          if (target) {
+            const edges = store.get().edges;
+            const ports = inputsOf(target).filter((port) => compatible(drag.from.type, port.type));
+            const free = ports.find((port) => port.multi || !edges.some((x) => x.to === target.id && x.toPort === port.id));
+            const port = free || ports[0];
+            if (port) best = { node: target, port };
+            else if (inputsOf(target).length) engine.toast(tf(t, 'badLink', { from: drag.from.type, to: inputsOf(target).map((x) => x.type).join('/') }));
+          }
+        }
+        if (best) engine.connect(drag.from.id, drag.from.port, best.node.id, best.port.id);
+      };
+
+      const onDoubleClick = (e) => {
+        if (e.target !== rootRef.current) return;
+        const r = rootRef.current.getBoundingClientRect();
+        const p = toWorld(e.clientX, e.clientY);
+        setMenu({ sx: Math.max(8, Math.min(e.clientX - r.left, r.width - 450)), sy: Math.max(8, Math.min(e.clientY - r.top, r.height - 360)), wx: p.x, wy: p.y });
+      };
+
+      const onKeyDown = (e) => {
+        if (editing) return;
+        if (e.target instanceof Element && e.target.closest('textarea,select,input')) return;
+        if ((e.key === 'Delete' || e.key === 'Backspace') && selected) {
+          e.preventDefault();
+          if (selected.kind === 'node') deleteNode(selected.id); else deleteEdge(selected.id);
+        } else if (e.key === 'Escape') {
+          setSelected(null);
+          setMenu(null);
+        } else if (e.key === 'Enter' && selected && selected.kind === 'node') {
+          const node = store.get().notes.find((n) => n.id === selected.id);
+          if (node && typeOf(node) === 'note') { e.preventDefault(); setEditing(selected.id); }
+        }
+      };
+
+      const zoomBy = (factor) => {
+        const el = rootRef.current;
+        zoomAt(el.clientWidth / 2, el.clientHeight / 2, factor);
+      };
+
+      const { view, notes, edges } = doc;
+      const byId = new Map(notes.map((n) => [n.id, n]));
+      const connected = new Set();
+      for (const ed of edges) { connected.add(`${ed.from}:out:${ed.fromPort}`); connected.add(`${ed.to}:in:${ed.toPort}`); }
+
+      const curve = (p1, p2) => {
+        const dx = Math.max(40, Math.abs(p2.x - p1.x) * 0.5);
+        return `M${p1.x},${p1.y} C${p1.x + dx},${p1.y} ${p2.x - dx},${p2.y} ${p2.x},${p2.y}`;
+      };
+
+      const edgeEls = edges.map((ed) => {
+        const a = byId.get(ed.from);
+        const b = byId.get(ed.to);
+        if (!a || !b) return null;
+        const outs = outputsOf(a);
+        const oi = outs.findIndex((p) => p.id === ed.fromPort);
+        const ii = inputsOf(b).findIndex((p) => p.id === ed.toPort);
+        if (oi < 0 || ii < 0) return null;
+        const d = curve(outPortPos(a, oi), inPortPos(b, ii));
+        const sel = selected && selected.kind === 'edge' && selected.id === ed.id;
+        const value = a.outputs && a.outputs[ed.fromPort];
+        const off = isSkip(value);
+        const live = a.status === 'running' || b.status === 'running';
+        return h('g', { key: ed.id },
+          h('path', {
+            className: 'dic-edge-hit', d,
+            onPointerDown: (e) => { if (e.button !== 0) return; e.stopPropagation(); focusRoot(); setEditing(null); setMenu(null); setSelected({ kind: 'edge', id: ed.id }); },
+          }),
+          h('path', { className: 'dic-edge' + (sel ? ' dic-sel' : '') + (off ? ' dic-off' : '') + (live && !off ? ' dic-live' : ''), d, stroke: TYPE_COLORS[outs[oi].type] }));
+      });
+
+      let draftEl = null;
+      if (linkDraft) {
+        const a = byId.get(linkDraft.from.id);
+        if (a) draftEl = h('path', { className: 'dic-edge dic-live', d: curve(outPortPos(a, linkDraft.from.index), linkDraft), stroke: TYPE_COLORS[linkDraft.from.type] });
+      }
+
+      const gridSize = GRID * view.scale;
+      const stopBubble = (e) => e.stopPropagation();
+      const running = runState.running;
+      const common = {
+        t, models, engine, connected, running,
+        onPointerDownBody: onNodePointerDown,
+        onPointerDownResize: onResizePointerDown,
+        onPortDown,
+        onDelete: deleteNode,
+        onEdit: (id) => { setSelected({ kind: 'node', id }); setEditing(id); },
+        onEndEdit: () => setEditing(null),
+      };
+
+      return h('div', {
+        ref: rootRef,
+        className: 'dic-root' + (panning ? ' dic-panning' : ''),
+        tabIndex: 0,
+        role: 'application',
+        'aria-label': t('panel'),
+        style: gridSize >= 6 ? {
+          backgroundImage: 'radial-gradient(circle, var(--dsw-alias-border-l2) 1px, transparent 1.2px)',
+          backgroundSize: `${gridSize}px ${gridSize}px`,
+          backgroundPosition: `${view.x}px ${view.y}px`,
+        } : undefined,
+        onPointerDown: onRootPointerDown,
+        onPointerMove,
+        onPointerUp,
+        onPointerCancel: onPointerUp,
+        onDoubleClick,
+        onKeyDown,
+      },
+      h('div', { className: 'dic-world', style: { transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` } },
+        h('svg', { className: 'dic-edges' }, edgeEls, draftEl),
+        notes.map((node) => h(typeOf(node) === 'note' ? NoteNode : ModuleNode, {
+          key: node.id, node, ...common,
+          selected: !!selected && selected.kind === 'node' && selected.id === node.id,
+          editing: editing === node.id,
+        }))),
+      menu ? h(ModuleMenu, { style: { left: menu.sx, top: menu.sy }, t, onPick: (type) => (menu.wx == null ? addNodeCenter(type) : addNodeAt(type, menu.wx, menu.wy)) }) : null,
+      h('div', { className: 'dic-toolbar', onPointerDown: stopBubble, onDoubleClick: stopBubble },
+        running
+          ? h('button', { type: 'button', className: 'dic-btn dic-run dic-stopping', onClick: engine.stop }, ICONS.stop(13), t('stopAll'))
+          : h('button', { type: 'button', className: 'dic-btn dic-run', onClick: () => engine.runAll() }, ICONS.play(13), t('runAll')),
+        h('button', { type: 'button', className: 'dic-btn', 'aria-haspopup': 'menu', onClick: () => setMenu(menu && menu.wx == null ? null : { sx: 12, sy: 56 }) }, ICONS.plus(15), t('addModule')),
+        h('span', { className: 'dic-sep' }),
+        h('button', { type: 'button', className: 'dic-btn', onClick: () => zoomBy(1 / 1.2), title: t('zoomOut'), 'aria-label': t('zoomOut') }, ICONS.minus(15)),
+        h('button', { type: 'button', className: 'dic-btn dic-zoom', onClick: () => zoomBy(1 / store.get().view.scale), title: t('resetZoom') }, `${Math.round(view.scale * 100)}%`),
+        h('button', { type: 'button', className: 'dic-btn', onClick: () => zoomBy(1.2), title: t('zoomIn'), 'aria-label': t('zoomIn') }, ICONS.plus(15)),
+        h('button', { type: 'button', className: 'dic-btn', onClick: fit, title: t('fit'), 'aria-label': t('fit') }, ICONS.fit(15))),
+      toast && toast.msg ? h('div', { className: 'dic-toast', role: 'status' }, toast.msg) : null,
+      h('div', { className: 'dic-hint' }, t('hint')));
+    }
+
+    // ------------------------------------------------------------ boards
+
+    const TABS_KEY = 'dsh-infinite-canvas:tabs';
+    const LEGACY_BOARDS_KEY = 'dsh-infinite-canvas:boards';
+    const legacyBoardKey = (id) => `dsh-infinite-canvas:board:${id}`;
+    const emptyDoc = () => ({ version: 2, notes: [], edges: [], view: { x: 80, y: 80, scale: 1 } });
+    function normalizeDoc(d) {
+      if (!d || !Array.isArray(d.notes)) return null;
+      const m = migrate(d);
+      return { ...m, view: m.view && typeof m.view.scale === 'number' ? m.view : { x: 80, y: 80, scale: 1 } };
+    }
+    function removeKey(key) { try { window.localStorage.removeItem(key); } catch (_) { /* ignore */ } }
+
+    async function boardApi(path, body) {
+      const res = await fetch(API + path, body === undefined ? undefined : {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-infinite-canvas': '1' }, body: JSON.stringify(body),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || String(res.status));
+      return j;
+    }
+
+    /**
+     * Saved canvases live on the Host (one JSON file each); this browser only
+     * remembers which of them are open as tabs. Every loaded canvas keeps its
+     * own store and engine, so a closed tab's workflow still runs to the end.
+     */
+    function createBoards(t, modelStore) {
+      const instances = new Map();
+      const running = createStore(() => ({}));
+      const tabs = createStore(() => {
+        const s = readJSON(TABS_KEY);
+        return { open: (s && Array.isArray(s.open)) ? s.open : [], active: (s && s.active) || null };
+      });
+      const library = createStore(() => ({ status: 'loading', boards: [], dir: '' }));
+      const saveTabs = () => writeJSON(TABS_KEY, tabs.get());
+      const setMeta = (meta) => library.set((l) => {
+        const i = l.boards.findIndex((b) => b.id === meta.id);
+        const boards = l.boards.slice();
+        if (i >= 0) boards[i] = { ...boards[i], ...meta }; else boards.push(meta);
+        return { ...l, boards };
+      });
+
+      async function refresh() {
+        try {
+          const j = await boardApi('/boards');
+          library.set({ status: 'ready', boards: j.boards || [], dir: j.dir || '' });
+          return j.boards || [];
+        } catch (e) {
+          library.set((l) => ({ ...l, status: 'error', error: String(e.message || e) }));
+          return null;
+        }
+      }
+
+      /** Upload canvases kept in this browser by earlier versions, then forget the local copies. */
+      async function importLocal(existing) {
+        const ids = new Set(existing.map((b) => b.id));
+        const legacyIndex = readJSON(LEGACY_BOARDS_KEY);
+        const found = [];
+        if (legacyIndex && Array.isArray(legacyIndex.list)) {
+          for (const b of legacyIndex.list) found.push({ id: b.id, name: b.name, key: legacyBoardKey(b.id) });
+        }
+        if (readJSON(STORAGE_KEY)) found.push({ id: uid(), name: `${t('boardName')} 1`, key: STORAGE_KEY });
+        const imported = [];
+        for (const b of found) {
+          const doc = normalizeDoc(readJSON(b.key));
+          if (doc && !ids.has(b.id)) {
+            await boardApi(`/boards/${b.id}`, { name: b.name, doc });
+            imported.push(b.id);
+          }
+        }
+        for (const b of found) removeKey(b.key);
+        removeKey(LEGACY_BOARDS_KEY);
+        if (legacyIndex && Array.isArray(legacyIndex.list) && !readJSON(TABS_KEY)) {
+          tabs.set({ open: legacyIndex.list.map((b) => b.id), active: legacyIndex.active });
+          saveTabs();
+        }
+        return imported;
+      }
+
+      let started = null;
+      function start() {
+        if (started) return started;
+        started = (async () => {
+          let list = await refresh();
+          if (!list) return;
+          const imported = await importLocal(list);
+          if (imported.length) list = (await refresh()) || list;
+          if (!list.length) {
+            await create({ ...emptyDoc(), notes: [{ id: uid(), type: 'note', x: 0, y: 0, w: 360, h: 210, text: t('welcome'), color: COLORS[0], z: 1 }] }, `${t('boardName')} 1`);
+            return;
+          }
+          const known = new Set(list.map((b) => b.id));
+          const cur = tabs.get();
+          let open = cur.open.filter((id) => known.has(id));
+          if (!open.length) open = [[...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0].id];
+          tabs.set({ open, active: open.includes(cur.active) ? cur.active : open[0] });
+          saveTabs();
+        })();
+        return started;
+      }
+
+      function instance(id) {
+        if (instances.has(id)) return instances.get(id);
+        const state = createStore(() => ({ status: 'loading' }));
+        const store = createStore(emptyDoc);
+        const toastStore = createStore(() => ({ msg: null }));
+        const engine = createEngine(store, modelStore, toastStore, t);
+        let timer = null;
+        let lastSaved = null;
+        let loaded = false;
+        const flush = async () => {
+          clearTimeout(timer);
+          if (!loaded) return;
+          const doc = store.get();
+          const text = JSON.stringify(doc);
+          if (text === lastSaved) return;
+          lastSaved = text;
+          try { setMeta((await boardApi(`/boards/${id}`, { doc })).meta); } catch (e) { toastStore.set({ msg: tf(t, 'saveFailed', { msg: e.message }) }); lastSaved = null; }
+        };
+        const offSave = store.subscribe(() => { if (loaded) { clearTimeout(timer); timer = setTimeout(flush, 600); } });
+        const offRun = engine.runState.subscribe(() => {
+          const r = engine.runState.get().running;
+          running.set((m) => (!!m[id] === r ? m : { ...m, [id]: r }));
+        });
+        boardApi(`/boards/${encodeURIComponent(id)}`)
+          .then((j) => {
+            const doc = normalizeDoc(j.doc) || emptyDoc();
+            store.set(doc);
+            lastSaved = JSON.stringify(doc);
+            loaded = true;
+            engine.resetInterrupted();
+            state.set({ status: 'ready' });
+          })
+          .catch((e) => state.set({ status: 'error', error: String(e.message || e) }));
+        const inst = { state, store, toastStore, engine, flush, dispose() { offSave(); offRun(); engine.stop(); return flush(); } };
+        instances.set(id, inst);
+        return inst;
+      }
+
+      function nextName() {
+        const names = new Set(library.get().boards.map((b) => b.name));
+        let i = library.get().boards.length + 1;
+        while (names.has(`${t('boardName')} ${i}`)) i += 1;
+        return `${t('boardName')} ${i}`;
+      }
+
+      function open(id) {
+        tabs.set((s) => ({ open: s.open.includes(id) ? s.open : [...s.open, id], active: id }));
+        saveTabs();
+      }
+
+      async function create(doc, name) {
+        const id = uid();
+        const j = await boardApi(`/boards/${id}`, { name: name || nextName(), doc: doc || emptyDoc() });
+        setMeta(j.meta);
+        open(id);
+        return id;
+      }
+
+      function close(id) {
+        const inst = instances.get(id);
+        if (inst) inst.flush();
+        tabs.set((s) => {
+          const pos = s.open.indexOf(id);
+          const openList = s.open.filter((x) => x !== id);
+          const active = s.active === id ? (openList[Math.max(0, pos - 1)] || null) : s.active;
+          return { open: openList, active };
+        });
+        saveTabs();
+      }
+
+      async function docOf(id) {
+        const inst = instances.get(id);
+        if (inst && inst.state.get().status === 'ready') return inst.store.get();
+        return normalizeDoc((await boardApi(`/boards/${encodeURIComponent(id)}`)).doc) || emptyDoc();
+      }
+
+      return {
+        tabs, library, running, instance, start, refresh, open, close, create,
+        select(id) { tabs.set((s) => ({ ...s, active: id })); saveTabs(); },
+        async rename(id, name) {
+          const clean = String(name || '').trim().slice(0, 80);
+          if (!clean) return;
+          setMeta({ id, name: clean });
+          setMeta((await boardApi(`/boards/${id}`, { name: clean })).meta);
+        },
+        async duplicate(id) {
+          const copy = JSON.parse(JSON.stringify(await docOf(id)));
+          copy.notes = copy.notes.map((n) => (n.status === 'running' || n.status === 'queued' ? { ...n, status: 'idle' } : n));
+          const from = library.get().boards.find((b) => b.id === id);
+          return create(copy, `${from ? from.name : t('boardName')} ${t('copySuffix')}`);
+        },
+        async remove(id) {
+          const inst = instances.get(id);
+          if (inst) { inst.engine.stop(); instances.delete(id); }
+          close(id);
+          running.set((m) => { if (!(id in m)) return m; const n = { ...m }; delete n[id]; return n; });
+          library.set((l) => ({ ...l, boards: l.boards.filter((b) => b.id !== id) }));
+          await boardApi(`/boards/${id}/delete`, {});
+        },
+        async exportBoard(id) {
+          const meta = library.get().boards.find((b) => b.id === id);
+          const name = (meta && meta.name) || t('boardName');
+          const blob = new Blob([JSON.stringify({ kind: 'dsh-infinite-canvas', name, doc: await docOf(id) }, null, 2)], { type: 'application/json' });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = `${name.replace(/[\\/:*?"<>|]+/g, '_')}.canvas.json`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        },
+        async importFile(file) {
+          const j = JSON.parse(await file.text());
+          const doc = normalizeDoc(j.doc || j);
+          if (!doc) throw new Error(t('importInvalid'));
+          return create(doc, j.name || file.name.replace(/\.canvas\.json$|\.json$/i, ''));
+        },
+        reveal: () => boardApi('/boards/reveal', {}),
+        disposeAll() { for (const inst of instances.values()) inst.dispose(); instances.clear(); },
+      };
+    }
+
+    function relTime(ms, t) {
+      if (!ms) return '';
+      const s = Math.max(0, (Date.now() - ms) / 1000);
+      if (s < 60) return t('justNow');
+      if (s < 3600) return tf(t, 'minutesAgo', { n: Math.floor(s / 60) });
+      if (s < 86400) return tf(t, 'hoursAgo', { n: Math.floor(s / 3600) });
+      if (s < 86400 * 7) return tf(t, 'daysAgo', { n: Math.floor(s / 86400) });
+      return new Date(ms).toLocaleDateString();
+    }
+
+    const iconBtn = (title, onClick, icon, extra) => h('button', Object.assign({ type: 'button', className: 'dic-tab-mini', title, 'aria-label': title, onClick }, extra), icon);
+    const ICON_DUP = (s) => svgIcon(s, [h('rect', { key: 'a', x: 8, y: 8, width: 12, height: 12, rx: 2 }), h('path', { key: 'b', d: 'M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3' })]);
+    const ICON_X = (s) => svgIcon(s, [h('path', { key: 'a', d: 'M6 6l12 12M18 6L6 18' })]);
+    const ICON_EXPORT = (s) => svgIcon(s, [h('path', { key: 'a', d: 'M12 15V3M7 8l5-5 5 5M5 14v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5' })]);
+    const ICON_EDIT = (s) => svgIcon(s, [h('path', { key: 'a', d: 'M4 20h4L19 9l-4-4L4 16z' })]);
+    const ICON_LIB = (s) => svgIcon(s, [h('rect', { key: 'a', x: 3, y: 4, width: 7, height: 16, rx: 1.5 }), h('rect', { key: 'b', x: 13, y: 4, width: 8, height: 7, rx: 1.5 }), h('rect', { key: 'c', x: 13, y: 13, width: 8, height: 7, rx: 1.5 })]);
+
+    function InlineName({ value, onCommit, onCancel, className }) {
+      const [draft, setDraft] = useState(value);
+      const done = useRef(false);
+      const commit = () => { if (done.current) return; done.current = true; onCommit(draft); };
+      return h('input', {
+        className: className || 'dic-tab-input', autoFocus: true, value: draft,
+        onChange: (e) => setDraft(e.target.value),
+        onBlur: commit,
+        onFocus: (e) => e.currentTarget.select(),
+        onClick: (e) => e.stopPropagation(),
+        onKeyDown: (e) => { e.stopPropagation(); if (e.key === 'Enter') commit(); else if (e.key === 'Escape') { done.current = true; onCancel(); } },
+      });
+    }
+
+    function BoardTab({ board, active, running, t, boards }) {
+      const [editing, setEditing] = useState(false);
+      return h('div', {
+        className: 'dic-tab' + (active ? ' dic-tab-active' : ''),
+        role: 'tab', 'aria-selected': active, title: board.name,
+        onDoubleClick: () => setEditing(true),
+        onAuxClick: (e) => { if (e.button === 1) boards.close(board.id); },
+      },
+      running ? h('span', { className: 'dic-spin', title: t('boardRunning') }) : null,
+      editing
+        ? h(InlineName, { value: board.name, onCommit: (v) => { setEditing(false); boards.rename(board.id, v); }, onCancel: () => setEditing(false) })
+        : h('button', { type: 'button', className: 'dic-tab-name', onClick: () => boards.select(board.id) }, board.name),
+      editing ? null : iconBtn(t('closeTab'), () => boards.close(board.id), ICON_X(12)));
+    }
+
+    function LibraryRow({ board, isOpen, running, t, boards, onOpen }) {
+      const [editing, setEditing] = useState(false);
+      const [confirming, setConfirming] = useState(false);
+      const [busy, setBusy] = useState(false);
+      const act = (fn) => async (e) => { e.stopPropagation(); setBusy(true); try { await fn(); } finally { setBusy(false); } };
+      if (confirming) {
+        return h('div', { className: 'dic-lib-row dic-lib-confirm', role: 'alert' },
+          h('span', { className: 'dic-lib-name' }, tf(t, 'confirmDelete', { name: board.name })),
+          h('button', { type: 'button', className: 'dic-ghost dic-danger-text', disabled: busy, onClick: act(() => boards.remove(board.id)) }, t('deleteBoard')),
+          h('button', { type: 'button', className: 'dic-ghost', autoFocus: true, onClick: () => setConfirming(false) }, t('cancel')));
+      }
+      return h('div', {
+        className: 'dic-lib-row', role: 'button', tabIndex: 0,
+        onClick: () => { if (!editing) onOpen(board.id); },
+        onKeyDown: (e) => { if (e.key === 'Enter' && !editing && e.target === e.currentTarget) onOpen(board.id); },
+      },
+      h('div', { className: 'dic-lib-main' },
+        editing
+          ? h(InlineName, { className: 'dic-input', value: board.name, onCommit: (v) => { setEditing(false); boards.rename(board.id, v); }, onCancel: () => setEditing(false) })
+          : h('div', { className: 'dic-lib-name' },
+            running ? h('span', { className: 'dic-spin', title: t('boardRunning') }) : null,
+            board.name,
+            isOpen ? h('span', { className: 'dic-lib-badge' }, t('opened')) : null),
+        h('div', { className: 'dic-meta' }, [relTime(board.updatedAt, t), tf(t, 'nodeCount', { n: board.nodes || 0 })].filter(Boolean).join(' · '))),
+      h('div', { className: 'dic-lib-actions', onClick: (e) => e.stopPropagation() },
+        iconBtn(t('rename'), () => setEditing(true), ICON_EDIT(13)),
+        iconBtn(t('duplicateBoard'), act(() => boards.duplicate(board.id)), ICON_DUP(13), { disabled: busy }),
+        iconBtn(t('exportBoard'), act(() => boards.exportBoard(board.id)), ICON_EXPORT(13), { disabled: busy }),
+        iconBtn(t('deleteBoard'), () => setConfirming(true), ICONS.trash(13))));
+    }
+
+    function Library({ t, boards, tabsState, running, onClose }) {
+      const lib = useSyncExternalStore(boards.library.subscribe, () => boards.library.get());
+      const [query, setQuery] = useState('');
+      const [error, setError] = useState(null);
+      const fileRef = useRef(null);
+      const q = query.trim().toLowerCase();
+      const list = lib.boards.filter((b) => !q || String(b.name).toLowerCase().includes(q))
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      const guard = (fn) => async () => { setError(null); try { await fn(); } catch (e) { setError(String(e.message || e)); } };
+      return h('div', { className: 'dic-lib', role: 'dialog', 'aria-label': t('library'), onKeyDown: (e) => { if (e.key === 'Escape') onClose(); } },
+        h('div', { className: 'dic-lib-head' },
+          h('strong', null, t('library')),
+          h('span', { className: 'dic-meta' }, tf(t, 'boardCount', { n: lib.boards.length })),
+          h('span', { style: { flex: 1 } }),
+          iconBtn(t('closeLibrary'), onClose, ICON_X(14))),
+        h('input', { className: 'dic-input dic-lib-search', autoFocus: true, placeholder: t('searchBoards'), value: query, onChange: (e) => setQuery(e.target.value) }),
+        h('div', { className: 'dic-row', style: { padding: '0 12px' } },
+          h('button', { type: 'button', className: 'dic-primary', onClick: guard(async () => { await boards.create(); onClose(); }) }, t('newBoard')),
+          h('button', { type: 'button', className: 'dic-ghost', onClick: () => fileRef.current && fileRef.current.click() }, t('importBoard')),
+          h('button', { type: 'button', className: 'dic-ghost', title: lib.dir, onClick: guard(() => boards.reveal()) }, t('revealFolder')),
+          h('input', {
+            ref: fileRef, type: 'file', accept: '.json,application/json', style: { display: 'none' },
+            onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) guard(async () => { await boards.importFile(f); onClose(); })(); },
+          })),
+        error ? h('div', { className: 'dic-err', style: { padding: '0 12px' } }, error) : null,
+        lib.status === 'error' ? h('div', { className: 'dic-err', style: { padding: '0 12px' } }, lib.error) : null,
+        h('div', { className: 'dic-lib-list' },
+          lib.status === 'loading' ? h('div', { className: 'dic-out-empty' }, t('loading')) : null,
+          lib.status !== 'loading' && !list.length ? h('div', { className: 'dic-out-empty' }, q ? t('noMatches') : t('noBoards')) : null,
+          list.map((b) => h(LibraryRow, {
+            key: b.id, board: b, t, boards, running: !!running[b.id], isOpen: tabsState.open.includes(b.id),
+            onOpen: (id) => { boards.open(id); onClose(); },
+          }))),
+        lib.dir ? h('div', { className: 'dic-lib-foot', title: lib.dir }, tf(t, 'savedIn', { dir: lib.dir })) : null);
+    }
+
+    function BoardsPage({ t, boards, modelStore }) {
+      const tabsState = useSyncExternalStore(boards.tabs.subscribe, () => boards.tabs.get());
+      const lib = useSyncExternalStore(boards.library.subscribe, () => boards.library.get());
+      const running = useSyncExternalStore(boards.running.subscribe, () => boards.running.get());
+      const [libOpen, setLibOpen] = useState(false);
+      useEffect(() => { boards.start(); }, [boards]);
+      const metaOf = (id) => lib.boards.find((b) => b.id === id) || { id, name: '…' };
+      const active = tabsState.active && tabsState.open.includes(tabsState.active) ? tabsState.active : tabsState.open[0];
+      const inst = active ? boards.instance(active) : null;
+      const instState = useSyncExternalStore(
+        useCallback((f) => (inst ? inst.state.subscribe(f) : () => {}), [inst]),
+        () => (inst ? inst.state.get() : null),
+      );
+      const runningElsewhere = Object.entries(running).filter(([id, r]) => r && !tabsState.open.includes(id)).length;
+      const onKeyDown = (e) => {
+        if (!(e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))) return;
+        if (e.target instanceof Element && e.target.closest('textarea,input,select')) return;
+        const i = tabsState.open.indexOf(active);
+        const next = tabsState.open[(i + (e.key === 'ArrowRight' ? 1 : -1) + tabsState.open.length) % tabsState.open.length];
+        if (next) { e.preventDefault(); boards.select(next); }
+      };
+      let body;
+      if (!inst) {
+        body = h('div', { className: 'dic-empty-state' },
+          h('div', null, lib.status === 'loading' ? t('loading') : t('noOpenBoards')),
+          lib.status === 'error' ? h('div', { className: 'dic-err' }, lib.error) : null,
+          h('div', { className: 'dic-row', style: { justifyContent: 'center' } },
+            h('button', { type: 'button', className: 'dic-primary', onClick: () => boards.create() }, t('newBoard')),
+            h('button', { type: 'button', className: 'dic-ghost', onClick: () => setLibOpen(true) }, t('openLibrary'))));
+      } else if (!instState || instState.status === 'loading') {
+        body = h('div', { className: 'dic-empty-state' }, t('loading'));
+      } else if (instState.status === 'error') {
+        body = h('div', { className: 'dic-empty-state' }, h('div', { className: 'dic-err' }, instState.error),
+          h('button', { type: 'button', className: 'dic-ghost', onClick: () => boards.close(active) }, t('closeTab')));
+      } else {
+        body = h(CanvasPage, { key: active, t, store: inst.store, modelStore, toastStore: inst.toastStore, engine: inst.engine });
+      }
+      return h('div', { className: 'dic-shell', onKeyDown },
+        h('style', null, CSS),
+        h('div', { className: 'dic-tabs', role: 'tablist', 'aria-label': t('boards') },
+          h('button', {
+            type: 'button', className: 'dic-tab-lib' + (libOpen ? ' dic-on' : ''), 'aria-expanded': libOpen, title: t('library'),
+            onClick: () => { if (!libOpen) boards.refresh(); setLibOpen(!libOpen); },
+          }, ICON_LIB(15), t('library'), runningElsewhere ? h('span', { className: 'dic-spin', title: t('boardRunning') }) : null),
+          h('span', { className: 'dic-sep' }),
+          tabsState.open.map((id) => h(BoardTab, { key: id, board: metaOf(id), active: id === active, running: !!running[id], t, boards })),
+          h('button', { type: 'button', className: 'dic-tab-add', title: t('newBoard'), 'aria-label': t('newBoard'), onClick: () => boards.create() }, ICONS.plus(14))),
+        h('div', { className: 'dic-stage' },
+          body,
+          libOpen ? h(Library, { t, boards, tabsState, running, onClose: () => setLibOpen(false) }) : null));
+    }
+
+    // ------------------------------------------------------------ plugin
+
+    if (typeof window !== 'undefined' && window.__IC_TEST__) {
+      window.__IC_TEST__ = { createEngine, createStore, createBoards, migrate, MODULES, outputsOf, inputsOf, compatible };
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        ctx.effect(() => {
+          const offZh = ctx.locale.register(NS, 'zh', DICTS.zh);
+          const offEn = ctx.locale.register(NS, 'en', DICTS.en);
+          return () => { offZh(); offEn(); };
+        }, 'infinite-canvas: dictionaries');
+        const translate = ctx.locale.bind(NS);
+        const modelStore = createStore(() => ({ status: 'idle' }));
+        const boards = createBoards(translate, modelStore);
+
+        ctx.effect(() => {
+          const flushAll = () => { boards.disposeAll(); };
+          window.addEventListener('pagehide', flushAll);
+          return () => { window.removeEventListener('pagehide', flushAll); boards.disposeAll(); };
+        }, 'infinite-canvas: boards and persistence');
+
+        function Page(props) {
+          const t = typeof props.t === 'function' ? props.t : translate;
+          return h(BoardsPage, { t, boards, modelStore });
+        }
+
+        ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS }, Page));
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist', id: PANEL_ID, order: 30, locale: NS,
+          label: () => translate('panel'),
+        }, PanelIcon));
+      },
+    };
+  },
+});
