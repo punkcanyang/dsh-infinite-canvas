@@ -265,3 +265,139 @@ test('boards: saves stay in order, and a deleted board is not saved again', asyn
   assert.deepEqual(saved, ['1', '2'])
   assert.equal(calls.at(-1).path, '/boards/b1/delete')
 })
+
+const FAIL = { verdict: 'fail', pass: false, score: 10, passScore: 70, criteria: [{ text: 'a', score: 1, weight: 1 }], mustFailed: [], unrated: [], frames: [] }
+const PASS = { ...FAIL, verdict: 'pass', pass: true, score: 90 }
+
+test('two reviews of one video take turns and share a redo', async () => {
+  let n = 0
+  const c = make([...reviewNotes({ autoRetry: true, maxRetries: 2 }), { id: 'r2', type: 'review', params: { criteria: 'b|1', autoRetry: true, maxRetries: 2 } }], [...VIDEO_REVIEW, ['v', 'video', 'r2', 'video']],
+    (p, body) => (p === '/video' ? json({ id: `job${++n}` }) : p.startsWith('/video/') ? json({ status: 'completed', url: `/m/${p.slice(-1)}.mp4` }) : json(body.video === '/m/1.mp4' ? FAIL : PASS)))
+  await c.engine.runAll()
+  assert.equal(n, 2)
+  assert.deepEqual([c.get('v').status, c.get('r').status, c.get('r2').status], ['done', 'done', 'done'])
+  assert.equal(c.get('r2').outputs.pass.url, '/m/2.mp4')
+})
+
+test('a redo that was stopped is picked up by an unchanged run', async () => {
+  let n = 0
+  let ready = false
+  const c = make(reviewNotes({ autoRetry: true, maxRetries: 2 }), VIDEO_REVIEW,
+    (p, body) => (p === '/video' ? json({ id: `job${++n}` }) : p === '/video/job1' ? json({ status: 'completed', url: '/m/1.mp4' }) : p === '/video/job2' ? json(ready ? { status: 'completed', url: '/m/2.mp4' } : { status: 'in_progress' })
+      : json(body.video === '/m/1.mp4' ? FAIL : PASS)))
+  const run = c.engine.runAll()
+  await until(() => c.get('v').job?.id === 'job2')
+  c.engine.stop()
+  await run
+  ready = true
+  await c.engine.runAll()
+  assert.equal(n, 2)
+  assert.equal(c.get('r').status, 'done')
+})
+
+test('a refused redo leaves the reviewed video usable', async () => {
+  let n = 0
+  const c = make(reviewNotes({ autoRetry: true, maxRetries: 2 }), VIDEO_REVIEW,
+    (p) => (p === '/video' ? (++n === 1 ? json({ id: 'job1' }) : json({ error: 'no credit' }, 502)) : p.startsWith('/video/') ? json({ status: 'completed', url: '/m/1.mp4' }) : json(FAIL)))
+  await c.engine.runAll()
+  assert.deepEqual([c.get('v').status, c.get('v').outputs.video.url, c.get('r').status], ['done', '/m/1.mp4', 'done'])
+  await c.engine.runNode('r')
+  assert.equal(c.count('/video'), 3) // the second run only tries its own redo
+})
+
+test('a node deleted while it waits for a slot is not paid for', async () => {
+  let ready = false
+  const c = make([{ id: 'a', type: 'video', params: { prompt: 'x' } }, { id: 'b', type: 'video', params: { prompt: 'y' } }], [],
+    (p) => (p === '/video' ? json({ id: 'job1' }) : json(ready ? { status: 'completed', url: '/m/1.mp4' } : { status: 'in_progress' })))
+  const run = c.engine.runAll()
+  await until(() => c.get('b').statusText === 'slotWait' && c.get('a').job?.id)
+  c.store.set((d) => ({ ...d, notes: d.notes.filter((n) => n.id !== 'b') }))
+  ready = true
+  await run
+  assert.equal(c.count('/video'), 1)
+})
+
+test('no video is requested when its request id cannot be saved', async () => {
+  const c = make([{ id: 'v', type: 'video', params: { prompt: 'x' } }], [], () => json({ id: 'job1' }), { persist: async () => false })
+  await c.engine.runAll()
+  assert.deepEqual([c.count('/video'), c.get('v').status, c.get('v').error, c.get('v').job], [0, 'error', 'jobNotSaved', null])
+})
+
+test('the job being replaced is only dropped once the new one exists', async () => {
+  let refuse = true
+  const old = { rid: 'vrequest1', id: 'job1', sig: 'old' }
+  const c = make([{ id: 'v', type: 'video', status: 'interrupted', job: old, params: { prompt: 'new' } }], [],
+    (p) => (p === '/video' ? (refuse ? json({ error: 'down' }, 502) : json({ id: 'job2' })) : json({ status: 'in_progress' })))
+  await c.engine.runAll()
+  assert.deepEqual(c.get('v').job, old)
+  refuse = false
+  const run = c.engine.runAll()
+  await until(() => c.get('v').job?.id === 'job2')
+  assert.equal(c.get('v').job.prev, undefined)
+  c.engine.stop()
+  await run
+})
+
+test('a job the gateway has forgotten does not block the next run', async () => {
+  const c = make([{ id: 'v', type: 'video', params: { prompt: 'x' } }], [], (p) => (p === '/video' ? json({ id: `job${c.count('/video')}` }) : p === '/video/job1' ? json({ error: 'not found' }, 404) : json({ status: 'completed', url: '/m/2.mp4' })))
+  await c.engine.runAll()
+  assert.deepEqual([c.get('v').status, c.get('v').job.gone], ['error', true])
+  assert.equal(c.engine.costOf(['v'], true).videos, 1)
+  await c.engine.runAll()
+  assert.deepEqual([c.get('v').status, c.count('/video')], ['done', 2])
+})
+
+test('the question is asked again when the run has become more expensive', async () => {
+  const c = make([{ id: 'v', type: 'video', status: 'running', job: { rid: 'vrequest1', id: 'job1' }, params: { prompt: 'x' } }], [], () => json({ status: 'completed', url: '/m/1.mp4' }))
+  c.engine.askNode('v')
+  assert.deepEqual([c.engine.confirm.get().cost.videos, c.engine.confirm.get().cost.replace], [0, 1])
+  c.engine.recover()
+  await until(() => c.get('v').status === 'done')
+  c.engine.answer(true)
+  assert.equal(c.engine.confirm.get().cost.videos, 1)
+  assert.equal(c.count('/video'), 0)
+})
+
+test('queued nodes get their old status back, unless their inputs are newer', async () => {
+  const notes = [{ id: 'l', type: 'llm', status: 'queued', was: 'error', ranAt: 1 }, { id: 'v', type: 'video', status: 'queued', was: 'done', ranAt: 5, outputs: { video: { type: 'video', url: '/m/1.mp4' } } }]
+  const c = make(notes, [['l', 'text', 'v', 'prompt']], () => json({}))
+  c.engine.recover()
+  assert.deepEqual([c.get('l').status, c.get('v').status, c.get('v').was], ['error', 'done', undefined])
+  const d = make([{ ...notes[0], was: 'done', ranAt: 9 }, notes[1]], [['l', 'text', 'v', 'prompt']], () => json({}))
+  d.engine.recover()
+  assert.equal(d.get('v').status, 'idle')
+})
+
+test('stopping while a question for a person is asked again keeps the question', async () => {
+  const pending = { __pending: { type: 'meta', options: ['yes', 'no'], input: 'hi', raw: '?' } }
+  const c = make([{ id: 'n', type: 'note', text: 'hi' }, { id: 'd', type: 'decision', status: 'manual', outputs: pending, params: { options: 'yes\nno' } }], [['n', 'text', 'd', 'input']], () => new Promise(() => {}))
+  const run = c.engine.runNode('d')
+  await until(() => c.count('/decide') === 1)
+  c.engine.stop()
+  await run
+  assert.equal(c.get('d').status, 'manual')
+  c.engine.resolveDecision('d', 0)
+  assert.equal(c.get('d').status, 'done')
+})
+
+test('nothing above a reused result is run or counted', async () => {
+  const c = make([...reviewNotes({}), { id: 'l', type: 'llm', params: { prompt: 'x' } }], [...VIDEO_REVIEW, ['r', 'report', 'l', 'prompt']], () => sse('ok'))
+  c.engine.update('v', { status: 'error' })
+  c.engine.update('r', { status: 'done', outputs: { report: { type: 'text', text: 'fine' } } })
+  assert.equal(c.engine.costOf(['l'], false), null)
+  await c.engine.runNode('l')
+  assert.equal(c.get('l').status, 'done')
+  assert.equal(c.count('/video'), 0)
+})
+
+test('a canvas from someone else cannot make the browser open other sites', () => {
+  const own = '/api/infinite-canvas/media/a.png'
+  const doc = T.normalizeDoc({ version: 2, edges: [], notes: [
+    { id: 'a', type: 'input.image', params: { url: 'https://evil.example/x.png' } },
+    { id: 'b', type: 'image', status: 'done', params: { prompt: 'see https://example.com' }, outputs: { image: { type: 'image', urls: [own, '//evil.example/x'] } } },
+    { id: 'c', type: 'image', status: 'done', params: {}, outputs: { image: { type: 'image', urls: [own] } } },
+  ] })
+  assert.equal(doc.notes[0].params.url, '')
+  assert.deepEqual([doc.notes[1].outputs, doc.notes[1].status, doc.notes[1].params.prompt], [{}, 'idle', 'see https://example.com'])
+  assert.deepEqual(doc.notes[2].outputs.image.urls, [own])
+})

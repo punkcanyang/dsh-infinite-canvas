@@ -190,7 +190,7 @@ window.__ModuleLoader__.load({
         'desc.stt': '音频转文字或理解音频', 'desc.embed': '生成向量并计算相似度', 'desc.rerank': '按相关度给文档排序',
         'desc.decision': '让模型在多个分支中选择', 'desc.condition': '按规则走 真 / 假 分支', 'desc.template': '把多个输入拼成一段文字',
         'port.text': '文本', 'port.prompt': '提示词', 'port.image': '图片', 'port.ref': '参考图', 'port.frame': '首帧',
-        'port.video': '视频', 'port.audio': '音频', 'port.a': 'A', 'port.b': 'B', 'port.c': 'C', 'port.vector': '向量', 'port.score': '相似度',
+        'port.video': '视频', 'port.audio': '音频', 'port.a': 'A', 'port.b': 'B', 'port.c': 'C', 'port.vector': '向量', 'port.score': '相似度', 'port.reviewScore': '分数',
         'port.query': '查询', 'port.docs': '文档', 'port.top': '最相关', 'port.ranked': '排序结果', 'port.input': '输入', 'port.reason': '理由',
         'port.value': '值', 'port.true': '真', 'port.false': '假',
         'param.model': '模型', 'param.system': '系统提示', 'param.prompt': '指令', 'param.size': '尺寸', 'param.seconds': '时长',
@@ -248,7 +248,7 @@ window.__ModuleLoader__.load({
         jobWaiting: '正在等上游生成', jobKept: '这支视频可能还在上游生成，任务已保留', stopWaiting: '停止等待', resumeJob: '继续查询',
         discardJob: '放弃任务', discardSure: '确定放弃？取不回来', stoppedWaiting: '已停止等待',
         jobUnreachable: '连续多次连不上，任务已保留：{msg}', jobLostContact: '连接中断，任务已保留', jobNeverSent: '这次请求没有送到上游，没有生成视频，可以重新运行',
-        jobUncertain: '创建途中断线，不确定上游是否已生成（可能已计费），请到模型平台确认后再重跑',
+        jobUncertain: '不确定上游是否已经开始生成（可能已计费），请到模型平台确认后再重跑：{msg}', jobNotSaved: '画布存不了盘，为了不丢视频任务，这次没有发送请求',
         redoPending: '重做的视频还没取回。取回后请再审一次',
         confirmTitle: '要运行吗？', confirmNodes: '最多运行 {n} 个模型节点：{list}', confirmVideos: '新生成视频 {n} 支', confirmRedos: '审核不通过时，最多再重做 {n} 支视频',
         confirmAdopt: '接着取回 {n} 支已在生成的视频', confirmReplace: '{n} 支视频还没取回：提示词没变就接着取回，变了会另外生成一支，旧的不再跟踪', confirmGo: '运行', listSep: '、',
@@ -265,7 +265,7 @@ window.__ModuleLoader__.load({
         'desc.stt': 'Audio to text or audio Q&A', 'desc.embed': 'Vectors and similarity', 'desc.rerank': 'Rank documents by relevance',
         'desc.decision': 'Let a model pick a branch', 'desc.condition': 'Rule-based true / false branch', 'desc.template': 'Combine inputs into text',
         'port.text': 'Text', 'port.prompt': 'Prompt', 'port.image': 'Image', 'port.ref': 'Reference', 'port.frame': 'First frame',
-        'port.video': 'Video', 'port.audio': 'Audio', 'port.a': 'A', 'port.b': 'B', 'port.c': 'C', 'port.vector': 'Vector', 'port.score': 'Similarity',
+        'port.video': 'Video', 'port.audio': 'Audio', 'port.a': 'A', 'port.b': 'B', 'port.c': 'C', 'port.vector': 'Vector', 'port.score': 'Similarity', 'port.reviewScore': 'Score',
         'port.query': 'Query', 'port.docs': 'Documents', 'port.top': 'Top match', 'port.ranked': 'Ranked', 'port.input': 'Input', 'port.reason': 'Reason',
         'port.value': 'Value', 'port.true': 'True', 'port.false': 'False',
         'param.model': 'Model', 'param.system': 'System prompt', 'param.prompt': 'Instruction', 'param.size': 'Size', 'param.seconds': 'Duration',
@@ -323,7 +323,7 @@ window.__ModuleLoader__.load({
         jobWaiting: 'Waiting for the video', jobKept: 'This video may still be generating. Its job is kept', stopWaiting: 'Stop waiting', resumeJob: 'Keep checking',
         discardJob: 'Discard job', discardSure: 'Discard for good?', stoppedWaiting: 'Stopped waiting',
         jobUnreachable: 'Could not connect after several tries. The job is kept: {msg}', jobLostContact: 'Connection lost. The job is kept', jobNeverSent: 'The request never reached the gateway, so no video was made. You can run it again',
-        jobUncertain: 'The connection dropped while the video was being created. It may exist and may have been billed; check with your provider before running again',
+        jobUncertain: 'The video may have been created and billed; check with your provider before running again: {msg}', jobNotSaved: 'The canvas could not be saved, so the video was not requested: its job would have been lost on a reload',
         redoPending: 'The regenerated video has not arrived yet. Review again once it has',
         confirmTitle: 'Run this?', confirmNodes: 'Up to {n} model nodes: {list}', confirmVideos: 'New videos: {n}', confirmRedos: 'Extra videos if a review fails: up to {n}',
         confirmAdopt: 'Videos already generating that will be picked up: {n}', confirmReplace: 'Videos not picked up yet: {n}. An unchanged prompt picks them up; a changed one makes a new video and stops tracking the old one', confirmGo: 'Run', listSep: ', ',
@@ -418,7 +418,22 @@ window.__ModuleLoader__.load({
     const MODEL_TYPES = ['llm', 'image', 'video', 'speech', 'stt', 'embed', 'rerank', 'review', 'decision'];
     const redoLimit = (p) => (p.autoRetry ? Math.min(5, Math.max(1, Math.round(Number(p.maxRetries) || 1))) : 0);
     /** A copy of a canvas must not claim the original's video jobs or half-finished runs. */
-    const withoutRuns = (doc) => ({ ...doc, notes: doc.notes.map(({ job, feedback, streaming, ...n }) => (job || n.status === 'running' || n.status === 'queued' ? { ...n, status: 'idle', statusText: '', error: null } : n)) });
+    const withoutRuns = (doc) => ({ ...doc, notes: doc.notes.map(({ job, feedback, streaming, was, ...n }) => (job || n.status === 'running' || n.status === 'queued' ? { ...n, status: 'idle', statusText: '', error: null } : n)) });
+
+    /** Only files this plugin stored itself. A canvas file from someone else must not make the browser call other sites. */
+    const OWN_MEDIA = /^\/api\/infinite-canvas\/media\/[\w.-]+$/;
+    const MEDIA_KEYS = ['url', 'urls', 'video', 'frames', 'images'];
+    function ownMediaOnly(v, key) {
+      if (typeof v === 'string') return !v || !MEDIA_KEYS.includes(key) || OWN_MEDIA.test(v);
+      if (Array.isArray(v)) return v.every((x) => ownMediaOnly(x, key));
+      return !v || typeof v !== 'object' || Object.entries(v).every(([k, x]) => ownMediaOnly(x, k));
+    }
+    const dropForeignMedia = (n) => {
+      const clean = { ...n };
+      if (!ownMediaOnly(n.params)) clean.params = { ...n.params, url: '' };
+      if (!ownMediaOnly(n.outputs)) Object.assign(clean, { outputs: {}, status: 'idle', error: null });
+      return clean;
+    };
 
     function createStore(init) {
       let state;
@@ -565,7 +580,7 @@ window.__ModuleLoader__.load({
 .dic-callout .dic-raw{max-height:96px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-secondary);user-select:text;-webkit-user-select:text}
 .dic-veil{position:absolute;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);cursor:default}
 .dic-dialog{width:360px;max-width:calc(100% - 32px);box-sizing:border-box;display:flex;flex-direction:column;gap:10px;padding:18px;border-radius:12px;outline:none;
-  background:var(--dsw-alias-bg-overlay);border:1px solid var(--dsw-alias-border-l1);box-shadow:0 16px 48px rgba(0,0,0,.3);line-height:1.55}
+  background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);box-shadow:0 16px 48px rgba(0,0,0,.3);line-height:1.55}
 .dic-dialog ul{margin:0;padding-left:18px}
 .dic-dialog strong{font-size:14px}
 .dic-spin{width:9px;height:9px;border-radius:50%;border:2px solid var(--dsw-alias-border-l2);border-top-color:var(--dsw-alias-brand-primary);animation:dic-spin .8s linear infinite;flex:none}
@@ -700,6 +715,8 @@ window.__ModuleLoader__.load({
       const confirm = createStore(() => null);
       /** Video nodes being waited for: node id -> AbortController. Whoever holds the entry may write the node. */
       const waits = new Map();
+      /** Redos asked for by reviews, one at a time per generator. */
+      const redoing = new Map();
 
       const find = (id) => store.get().notes.find((n) => n.id === id);
       const update = (id, patch) => store.set((d) => ({ ...d, notes: d.notes.map((n) => (n.id === id ? { ...n, ...(typeof patch === 'function' ? patch(n) : patch) } : n)) }));
@@ -812,6 +829,10 @@ window.__ModuleLoader__.load({
       /** Change a node's job, but only while it is still the same request. */
       const setJob = (id, rid, patch) => update(id, (n) => (n.job && n.job.rid === rid ? { job: patch && { ...n.job, ...patch } } : {}));
 
+      /** A request that made no video gives the node back the older job it was going to replace, if there was one. */
+      const dropJob = (id, rid) => update(id, (n) => (n.job && n.job.rid === rid ? { job: n.job.prev || null } : {}));
+      const liveJob = (n) => (n && n.job && !n.job.gone ? n.job : null);
+
       /**
        * Wait for the video a node has already asked for. The job stays on the node until the video
        * is here or the gateway says it failed, so stopping, reloading or losing the connection never drops it.
@@ -829,10 +850,11 @@ window.__ModuleLoader__.load({
             const r = await fetch(API + (job.id ? `/video/${encodeURIComponent(job.id)}` : `/video-request/${encodeURIComponent(rid)}`), { signal });
             const s = await r.json().catch(() => ({}));
             if (!job.id) {
-              if (r.ok && s.id) { setJob(id, rid, { id: s.id }); persist(); failures = 0; continue; }
-              if (s.code === 'unknown-request') { setJob(id, rid, null); throw Object.assign(new Error(t('jobNeverSent')), { final: true }); }
-              if (s.code === 'uncertain') { setJob(id, rid, null); throw Object.assign(new Error(t('jobUncertain')), { final: true }); }
+              if (r.ok && s.id) { setJob(id, rid, { id: s.id, prev: undefined }); persist(); failures = 0; continue; }
+              if (s.code === 'unknown-request') { dropJob(id, rid); throw Object.assign(new Error(t('jobNeverSent')), { final: true }); }
+              if (s.code === 'uncertain') { dropJob(id, rid); throw Object.assign(new Error(tf(t, 'jobUncertain', { msg: s.error || '' })), { final: true }); }
             } else if (r.status === 404) {
+              setJob(id, rid, { gone: true }); // can still be asked about by hand, but the next run makes a new video
               throw Object.assign(new Error(s.error || t('failed')), { final: true });
             } else if (r.ok && s.status === 'completed' && s.url) {
               setJob(id, rid, null);
@@ -859,13 +881,37 @@ window.__ModuleLoader__.load({
         }
       }
 
-      /** Record why a node stopped without a result. */
+      /** Record why a node stopped without a result. A question for a person that was being asked again is still open. */
       function settle(id, e) {
         update(id, (n) => {
+          if (isAbort(e) && n.was === 'manual') return { status: 'manual', error: null, statusText: '', was: undefined };
           const stopped = isAbort(e);
           const error = !stopped ? String((e && e.message) || e || t('failed')) : n.job ? t('stoppedWaiting') : t(n.streaming ? 'interruptedPartial' : 'interrupted');
-          return { status: stopped ? 'interrupted' : 'error', error, statusText: '', streaming: undefined };
+          return { status: stopped ? 'interrupted' : 'error', error, statusText: '', streaming: undefined, was: undefined };
         });
+      }
+
+      /**
+       * The status of a queued node that never started: what it was before, unless something it
+       * depends on has produced a newer result since, which makes its own result out of date.
+       */
+      function unqueued(node, d) {
+        const was = node.was === 'running' ? 'interrupted' : node.was || 'idle';
+        if (was !== 'done') return was;
+        const byId = new Map(d.notes.map((n) => [n.id, n]));
+        const seen = new Set();
+        const stack = [node.id];
+        while (stack.length) {
+          const id = stack.pop();
+          for (const e of d.edges) {
+            const up = e.to === id && !seen.has(e.from) && byId.get(e.from);
+            if (!up) continue;
+            seen.add(up.id);
+            if (typeOf(up) !== 'note' && !modOf(up).source && (up.ranAt || 0) > (node.ranAt || 0)) return 'idle';
+            stack.push(up.id);
+          }
+        }
+        return 'done';
       }
 
       /** Stop the loop that waits for a node's video; its job stays on the node. */
@@ -892,7 +938,7 @@ window.__ModuleLoader__.load({
       function stopWaiting(id) { const ac = waits.get(id); if (ac) ac.abort(); }
       function discardJob(id) {
         takeOver(id);
-        update(id, (n) => ({ job: null, error: null, statusText: '', status: 'idle' }));
+        update(id, { job: null, error: null, statusText: '', status: 'idle', was: undefined });
       }
 
       /** A person decides a review nobody could score. */
@@ -967,29 +1013,34 @@ window.__ModuleLoader__.load({
         },
 
         async video({ node, p, inputs, signal, progress, slot, adopt }) {
-          const prompt = withFeedback(node, composePrompt(inputs.prompt, p.prompt));
-          const waiting = (find(node.id) || {}).job;
+          const own = composePrompt(inputs.prompt, p.prompt);
+          const waiting = liveJob(find(node.id));
           // Something downstream needs this video and one is already on its way: take that one.
           if (waiting && adopt) return { video: await waitForJob(node.id, signal, progress) };
-          if (!prompt) throw new Error(t('needPrompt'));
+          if (!own) throw new Error(t('needPrompt'));
           const frame = (inputs.frame || []).flatMap((v) => v.urls || [])[0];
-          const request = { model: modelOf(node, 'video'), prompt, seconds: p.seconds || 'auto', size: p.size || 'auto', image: frame };
+          const request = { model: modelOf(node, 'video'), prompt: own, seconds: p.seconds || 'auto', size: p.size || 'auto', image: frame };
+          // Without the review's notes, so a redo that was cut short still counts as the same video.
           const sig = fingerprint(request);
           if (waiting && waiting.sig === sig) return { video: await waitForJob(node.id, signal, progress) };
           return slot('video', async () => {
             // Saved before sending, so a reload at any later moment can ask the Host what became of it.
-            const job = { rid: `v${uid()}`, sig, at: Date.now() };
+            // The job it replaces is kept along with it until the gateway has accepted this one.
+            const job = { rid: `v${uid()}`, sig, at: Date.now(), prev: (find(node.id) || {}).job || undefined };
             update(node.id, { job });
-            await persist();
-            if (signal.aborted) { update(node.id, { job: null }); throw abortError(); }
+            const saved = await persist();
+            const mine = (((find(node.id) || {}).job) || {}).rid === job.rid;
+            if (signal.aborted || !mine) { dropJob(node.id, job.rid); throw abortError(); }
+            if (saved === false) { dropJob(node.id, job.rid); throw new Error(t('jobNotSaved')); }
             progress(t('queued'));
             try {
-              const made = await postJson('/video', { ...request, requestId: job.rid }, signal);
-              setJob(node.id, job.rid, { id: made.id });
+              const made = await postJson('/video', { ...request, prompt: withFeedback(node, own), requestId: job.rid }, signal);
+              setJob(node.id, job.rid, { id: made.id, prev: undefined });
             } catch (e) {
               if (isAbort(e)) throw e;
-              if (e.code === 'uncertain') { setJob(node.id, job.rid, null); throw new Error(t('jobUncertain')); }
-              if (e.status) { setJob(node.id, job.rid, null); throw e; }
+              if (e.status) dropJob(node.id, job.rid);
+              if (e.code === 'uncertain') throw new Error(tf(t, 'jobUncertain', { msg: e.message }));
+              if (e.status) throw e;
               throw new Error(t('jobLostContact'));
             }
             persist();
@@ -1105,7 +1156,7 @@ window.__ModuleLoader__.load({
             if (result.pass || result.verdict === 'manual' || attempt > retries) break;
             progress(tf(t, 'redoing', { n: attempt, total: retries }));
             try {
-              video = await regenerate('video', p.useFeedback === false ? null : feedbackOf(result));
+              video = await regenerate('video', p.useFeedback === false ? null : feedbackOf(result), video.url);
             } catch (e) {
               if (isAbort(e) || signal.aborted) throw abortError();
               if (e.pending) throw e;
@@ -1164,40 +1215,63 @@ window.__ModuleLoader__.load({
           waits.set(id, own);
           if (runSignal.aborted) own.abort(); else runSignal.addEventListener('abort', forward, { once: true });
         }
-        update(id, { status: 'running', error: null, statusText: '' });
+        update(id, (n) => ({ status: 'running', error: null, statusText: '', was: n.status === 'queued' ? n.was : n.status }));
         try {
           const runner = RUNNERS[typeOf(node)];
           const progress = (statusText) => update(id, { statusText });
           const result = await runner({
             node, p: node.params || {}, inputs, signal, progress, adopt,
-            slot: (kind, fn) => withSlot(kind, signal, () => progress(t('slotWait')), () => { progress(''); return fn(); }),
+            slot: (kind, fn) => {
+              let before = null;
+              const wait = () => { before = (find(id) || {}).statusText || ''; progress(t('slotWait')); };
+              return withSlot(kind, signal, wait, () => {
+                if (!find(id)) throw abortError(); // deleted while it was waiting: do not pay for it
+                if (before !== null) progress(before);
+                return fn();
+              });
+            },
             partial: (o) => update(id, (n) => ({ streaming: true, outputs: { ...(n.outputs || {}), ...o } })),
-            regenerate: async (portId, feedback) => {
+            regenerate: async (portId, feedback, seen) => {
               const edge = store.get().edges.find((e) => e.to === id && e.toPort === portId);
               const src = edge && find(edge.from);
               if (!src || !['video', 'image'].includes(typeOf(src))) throw new Error(t('cannotRedo'));
-              update(src.id, { feedback: feedback || null });
-              let r;
-              try { r = await runOne(src.id, signal); } finally { update(src.id, { feedback: null }); }
-              if (signal.aborted) throw abortError();
-              const after = find(src.id);
-              if (after && after.job) throw Object.assign(new Error(t('redoPending')), { pending: true });
-              if (r !== 'ok' || !after || after.status !== 'done') throw new Error((after && after.error) || t('upstreamFailed'));
-              const v = after.outputs && after.outputs[edge.fromPort];
-              if (!v || isSkip(v)) throw new Error(t('emptyResult'));
+              // Two reviews of one video take turns, so neither throws away what the other has paid for.
+              const turn = (redoing.get(src.id) || Promise.resolve()).then(async () => {
+                if (signal.aborted) throw abortError();
+                const before = find(src.id);
+                if (!before) throw new Error(t('cannotRedo'));
+                const ready = before.status === 'done' && before.outputs && before.outputs[edge.fromPort];
+                if (ready && !isSkip(ready) && ready.url && ready.url !== seen) return ready; // the other review already had it redone
+                update(src.id, { feedback: feedback || null });
+                let r;
+                try { r = await runOne(src.id, signal); } finally { update(src.id, { feedback: null }); }
+                if (signal.aborted) throw abortError();
+                const after = find(src.id);
+                if (after && after.job) throw Object.assign(new Error(t('redoPending')), { pending: true });
+                if (r !== 'ok' || !after || after.status !== 'done') {
+                  // The version that was reviewed is still there, so the generator is not in error.
+                  if (after && ready) update(src.id, { status: 'done', outputs: before.outputs, error: null, statusText: '', ranAt: before.ranAt });
+                  throw new Error((after && after.error) || t('upstreamFailed'));
+                }
+                const v = after.outputs && after.outputs[edge.fromPort];
+                if (!v || isSkip(v)) throw new Error(t('emptyResult'));
+                return v;
+              });
+              redoing.set(src.id, turn.catch(() => {}));
+              const v = await turn;
               update(id, { status: 'running' });
               return v;
             },
           });
           if (signal.aborted) throw abortError();
           if (result instanceof Hold) {
-            update(id, { status: 'manual', outputs: result.outputs, error: null, statusText: '', ranAt: Date.now() });
+            update(id, { status: 'manual', outputs: result.outputs, error: null, statusText: '', was: undefined, ranAt: Date.now() });
             return 'hold';
           }
-          update(id, { status: 'done', outputs: result, error: null, statusText: '', streaming: undefined, ranAt: Date.now() });
+          update(id, { status: 'done', outputs: result, error: null, statusText: '', streaming: undefined, was: undefined, ranAt: Date.now() });
           return 'ok';
         } catch (e) {
-          settle(id, e);
+          if (!own || waits.get(id) === own) settle(id, e); // otherwise something else has taken the node over
           return 'fail';
         } finally {
           if (own) {
@@ -1207,6 +1281,7 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const unqueue = (id) => update(id, (n) => (n.status === 'queued' ? { status: unqueued(n, store.get()), was: undefined } : {}));
       const reusable = (node, targetSet, fresh) => !fresh && !targetSet.has(node.id) && !modOf(node).source && typeOf(node) !== 'note' && node.status === 'done';
 
       /** What a run could cost, or null when it can make no video. Skipped branches make it less, never more. */
@@ -1223,14 +1298,14 @@ window.__ModuleLoader__.load({
           const node = byId.get(id);
           if (!node || seen.has(id)) continue;
           seen.add(id);
+          if (reusable(node, targetSet, fresh)) continue; // and nothing above it is needed either
           for (const e of d.edges) if (e.to === id) stack.push(e.from);
-          if (reusable(node, targetSet, fresh)) continue;
           const type = typeOf(node);
           if (!MODEL_TYPES.includes(type)) continue;
           cost.nodes += 1;
           counts[type] = (counts[type] || 0) + 1;
           if (type === 'video') {
-            if (!node.job) cost.videos += 1;
+            if (!liveJob(node)) cost.videos += 1;
             else if (!fresh && !targetSet.has(id)) cost.adopt += 1;
             else cost.replace += 1;
           }
@@ -1252,7 +1327,12 @@ window.__ModuleLoader__.load({
       function answer(yes) {
         const c = confirm.get();
         confirm.set(null);
-        if (yes && c) runGraph(c.targets, c.fresh);
+        if (!yes || !c) return;
+        // A video may have arrived while the question was open, which can make this run cost more than it said.
+        const now = costOf(c.targets, c.fresh);
+        const videos = (x) => (x ? x.videos + x.replace + x.redos : 0);
+        if (videos(now) > videos(c.cost) || (now && now.videos > c.cost.videos)) confirm.set({ ...c, cost: now });
+        else runGraph(c.targets, c.fresh);
       }
 
       /**
@@ -1275,18 +1355,18 @@ window.__ModuleLoader__.load({
             if (memo.has(id)) return memo.get(id);
             if (visiting.has(id)) throw new Error(t('cycle'));
             visiting.add(id);
-            const ups = [...new Set(d.edges.filter((e) => e.to === id).map((e) => e.from))].filter((x) => byId.has(x));
-            const upPromises = ups.map(plan);
-            visiting.delete(id);
             const node = byId.get(id);
             const reuse = reusable(node, targetSet, fresh);
-            if (!reuse) { takeOver(id); update(id, { status: 'queued', error: null, statusText: '' }); }
+            const ups = reuse ? [] : [...new Set(d.edges.filter((e) => e.to === id).map((e) => e.from))].filter((x) => byId.has(x));
+            const upPromises = ups.map(plan);
+            visiting.delete(id);
+            if (!reuse) { takeOver(id); update(id, (n) => ({ status: 'queued', error: null, statusText: '', was: n.status })); }
             const promise = (async () => {
               const results = await Promise.all(upPromises);
               if (reuse) return 'ok';
-              if (ac.signal.aborted) { update(id, { status: 'idle' }); return 'fail'; }
-              if (results.includes('fail')) { update(id, { status: 'error', error: t('upstreamFailed') }); return 'fail'; }
-              if (results.includes('hold')) { update(id, { status: 'idle' }); return 'hold'; } // waits for the person's decision upstream
+              if (ac.signal.aborted) { unqueue(id); return 'fail'; }
+              if (results.includes('fail')) { update(id, { status: 'error', error: t('upstreamFailed'), was: undefined }); return 'fail'; }
+              if (results.includes('hold')) { update(id, { status: 'idle', was: undefined }); return 'hold'; } // waits for the person's decision upstream
               return runOne(id, ac.signal, { adopt: !fresh && !targetSet.has(id) });
             })();
             memo.set(id, promise);
@@ -1297,7 +1377,7 @@ window.__ModuleLoader__.load({
             promises = targets.map(plan);
           } catch (e) {
             toast(String(e.message || e));
-            for (const id of memo.keys()) update(id, { status: 'idle' });
+            for (const id of memo.keys()) unqueue(id);
             return;
           }
           await Promise.all(promises);
@@ -1353,14 +1433,15 @@ window.__ModuleLoader__.load({
       function recover() {
         store.set((d) => (d.notes.some((n) => n.status === 'running' || n.status === 'queued' || n.feedback)
           ? { ...d, notes: d.notes.map((n) => {
-            const { feedback, streaming, ...rest } = n;
-            if (n.status === 'queued') return { ...rest, status: 'idle', statusText: '' };
+            const { feedback, streaming, was, ...rest } = n;
+            if (n.status === 'queued') return { ...rest, status: unqueued(n, d), statusText: '' };
             if (n.status !== 'running') return feedback === undefined ? n : rest;
             if (typeOf(n) === 'note') return { ...rest, status: 'idle', statusText: '' };
+            if (was === 'manual') return { ...rest, status: 'manual', error: null, statusText: '' };
             return { ...rest, status: 'interrupted', error: t(streaming ? 'interruptedPartial' : 'interrupted'), statusText: '' };
           }) }
           : d));
-        for (const n of store.get().notes) if (n.job) resumeJob(n.id);
+        for (const n of store.get().notes) if (liveJob(n)) resumeJob(n.id);
       }
 
       return {
@@ -1634,6 +1715,8 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'dic-primary', onClick: () => engine.answer(true) }, t('confirmGo')))));
     }
 
+    const portLabel = (node, port, t) => port.label || t(typeOf(node) === 'review' && port.id === 'score' ? 'port.reviewScore' : 'port.' + port.id);
+
     function Outputs({ node, t }) {
       const type = typeOf(node);
       const outs = node.outputs || {};
@@ -1672,7 +1755,7 @@ window.__ModuleLoader__.load({
       } else {
         for (const port of outputsOf(node)) {
           const v = outs[port.id];
-          if (v && !isSkip(v)) blocks.push(h(ValueView, { key: port.id, value: v, label: port.label || t('port.' + port.id), t }));
+          if (v && !isSkip(v)) blocks.push(h(ValueView, { key: port.id, value: v, label: portLabel(node, port, t), t }));
         }
       }
       if (!blocks.length) return h('div', { className: 'dic-out' }, h('div', { className: 'dic-out-empty' }, t('emptyOutput')));
@@ -1724,9 +1807,9 @@ window.__ModuleLoader__.load({
       rows ? h('div', { className: 'dic-ports', style: { height: rows * ROW + PORT_PAD * 2 } },
         ins.map((port, i) => h('div', { key: 'i' + port.id, className: 'dic-port dic-pin', style: { top: PORT_PAD + i * ROW } },
           h(PortDot, { node, port, side: 'in', index: i, color: TYPE_COLORS[port.type], connected: connected.has(`${node.id}:in:${port.id}`), onDown: props.onPortDown }),
-          h('span', { className: 'dic-plabel' }, port.label || t('port.' + port.id)))),
+          h('span', { className: 'dic-plabel' }, portLabel(node, port, t)))),
         outs.map((port, i) => h('div', { key: 'o' + port.id, className: 'dic-port dic-pout', style: { top: PORT_PAD + i * ROW } },
-          h('span', { className: 'dic-plabel' }, port.label || t('port.' + port.id)),
+          h('span', { className: 'dic-plabel' }, portLabel(node, port, t)),
           h(PortDot, { node, port, side: 'out', index: i, color: TYPE_COLORS[port.type], connected: connected.has(`${node.id}:out:${port.id}`), onDown: props.onPortDown })))) : null,
       h('div', { className: 'dic-body dic-scroll' },
         (mod.params || []).map((spec) => h(ParamField, { key: spec.key, spec, node, models, engine, t })),
@@ -2129,7 +2212,7 @@ window.__ModuleLoader__.load({
     function normalizeDoc(d) {
       if (!d || !Array.isArray(d.notes)) return null;
       const m = migrate(d);
-      return { ...m, view: m.view && typeof m.view.scale === 'number' ? m.view : { x: 80, y: 80, scale: 1 } };
+      return { ...m, notes: m.notes.map(dropForeignMedia), view: m.view && typeof m.view.scale === 'number' ? m.view : { x: 80, y: 80, scale: 1 } };
     }
     function removeKey(key) { try { window.localStorage.removeItem(key); } catch (_) { /* ignore */ } }
 
@@ -2235,18 +2318,23 @@ window.__ModuleLoader__.load({
         let lastSaved = null;
         let loaded = false;
         let saving = Promise.resolve();
+        /** Resolves to whether the canvas as it is now is on the Host. */
         const saveNow = async (leaving) => {
           clearTimeout(timer);
-          if (!loaded) return;
+          if (!loaded) return false;
           const text = JSON.stringify(store.get());
-          if (text === lastSaved) return;
+          if (text === lastSaved) return true;
           lastSaved = text;
-          try { setMeta((await boardApi(`/boards/${id}`, undefined, { text: `{"doc":${text}}`, leaving })).meta); } catch (e) {
+          try {
+            setMeta((await boardApi(`/boards/${id}`, undefined, { text: `{"doc":${text}}`, leaving })).meta);
+            return true;
+          } catch (e) {
             if (lastSaved === text) lastSaved = null;
-            if (!loaded) return;
+            if (!loaded) return false;
             toastStore.set({ msg: tf(t, 'saveFailed', { msg: e.message }) });
             clearTimeout(timer);
             timer = setTimeout(flush, 5000);
+            return false;
           }
         };
         /** Saves go out one after another, so an older copy can never land on top of a newer one. */
@@ -2269,7 +2357,8 @@ window.__ModuleLoader__.load({
         const inst = {
           state, store, toastStore, engine, flush,
           // Saved as it stands, before stopping: a run cut short here is recovered when the canvas is next opened.
-          dispose() { offSave(); offRun(); const saved = saveNow(true); engine.dispose(); return saved; },
+          // Nothing is retried after that: a later copy of this canvas may already have been edited.
+          dispose() { offSave(); offRun(); const saved = saveNow(true); loaded = false; engine.dispose(); return saved; },
           /** Forget a deleted canvas: nothing it still does may save it again. */
           async drop() { offSave(); offRun(); loaded = false; clearTimeout(timer); engine.dispose(); await saving; },
         };
@@ -2527,7 +2616,7 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------ plugin
 
     if (typeof window !== 'undefined' && window.__IC_TEST__) {
-      window.__IC_TEST__ = { createEngine, createStore, createBoards, migrate, MODULES, outputsOf, inputsOf, compatible, setLimits, withoutRuns, POLL };
+      window.__IC_TEST__ = { createEngine, createStore, createBoards, migrate, MODULES, outputsOf, inputsOf, compatible, setLimits, withoutRuns, normalizeDoc, POLL };
     }
 
     return {

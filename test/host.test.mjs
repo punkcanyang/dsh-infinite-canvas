@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { apply, jsonObjects, judge, parseChoice, parseReview, parseScore } from '../index.js'
+import { apply, isInternalAddress, jsonObjects, judge, parseChoice, parseReview, parseScore } from '../index.js'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-test-'))
 const data = path.join(home, 'infinite-canvas')
@@ -53,11 +53,21 @@ test('parseChoice never guesses', () => {
   assert.equal(parseChoice(' 否 ', yn).index, 1)
   assert.equal(parseChoice('<think>{"index":0}</think>{"index":1}', yn).index, 1)
   assert.equal(parseChoice('1', ['1', '2']), null)
+  // Drafts, rejected options and two different answers are not a choice.
+  for (const text of ['<think>First guess {"index": 0}. But it clearly failed, so', '{"index": 1, "reason":"r", "rejected":[{"index":0}],}', '{"index": 1, "rejected":[{"index":0}]',
+    'If strict: {"index":1}. If lenient: {"index":0}.']) assert.equal(parseChoice(text, yn), null, text)
+  assert.equal(parseChoice('maybe {"index":0}</think>{"index":1}', yn).index, 1)
+  assert.equal(parseChoice('{"index":1} so {"index":1,"reason":"x"}', yn).reason, 'x')
 })
 
 test('jsonObjects copes with prose, braces in strings and broken JSON', () => {
   assert.deepEqual(jsonObjects('a {b} {"x":"}{"} tail {"y":{"z":1}}'), [{ x: '}{' }, { y: { z: 1 } }])
   assert.deepEqual(jsonObjects('{"x": 1'), [])
+  for (const text of ['{'.repeat(1e6), '{"a":'.repeat(2e5), '<think>'.repeat(1e5), '{x}'.repeat(3e5)]) {
+    const start = performance.now()
+    assert.deepEqual(jsonObjects(text), [])
+    assert.ok(performance.now() - start < 1000, 'reads a long reply once')
+  }
 })
 
 test('parseScore takes 0-10 only', () => {
@@ -70,6 +80,7 @@ test('parseReview leaves gaps as gaps', () => {
   assert.deepEqual(r([{ index: 1, score: 3 }, { index: 2, score: 9 }]).scores.map((s) => s.score), [3, 9])
   assert.deepEqual(r([{ score: 3 }, { score: 9 }]).scores.map((s) => s.score), [3, 9])
   assert.equal(r([{ score: 3 }]), null)
+  assert.equal(parseReview('{"criteria":[{"index":1,"score":10},{"index":2,"score":4}]}', 3), null) // counted from zero or one?
   assert.deepEqual(r([{ index: 0, score: 9 }, { index: 0, score: 2 }, { index: 1, score: 5 }]).scores.map((s) => s.score), [null, 5])
   assert.equal(r([{ index: 0, score: 90 }, { index: 1, score: 80 }]), null)
   assert.equal(parseReview('Sorry, I can only describe these images.', 2), null)
@@ -134,7 +145,10 @@ test('a refused video leaves no record; a dropped connection is reported as unce
   assert.equal((await post('/video', { model: 'm', prompt: 'x', requestId: 'request-three' })).code, 'uncertain')
   assert.equal((await get('/video-request/request-three')).code, 'uncertain')
   gate = (call, req, res) => send(res, {})
-  assert.equal((await post('/video', { model: 'm', prompt: 'x', requestId: 'request-four' })).status, 502)
+  assert.equal((await post('/video', { model: 'm', prompt: 'x', requestId: 'request-four' })).code, 'uncertain')
+  assert.equal((await get('/video-request/request-four')).code, 'uncertain')
+  gate = (call, req, res) => send(res, { error: 'timeout' }, 504)
+  assert.equal((await post('/video', { model: 'm', prompt: 'x', requestId: 'request-five' })).code, 'uncertain')
 })
 
 test('leaving the page cancels an image upstream and stores nothing', async () => {
@@ -161,4 +175,63 @@ test('writes from other sites are refused', async () => {
   assert.equal(r.status, 403)
   const o = await fetch(`${base}/boards/x1`, { method: 'POST', body: '{}', headers: { 'x-infinite-canvas': '1', origin: 'https://evil.example' } })
   assert.equal(o.status, 403)
+})
+
+test('a video id survives a ledger that can no longer be written', async () => {
+  reset()
+  const jobs = path.join(data, 'jobs')
+  gate = (call, req, res) => { fs.chmodSync(jobs, 0o500); return send(res, { id: 'jobX' }) }
+  try {
+    assert.equal((await post('/video', { model: 'm', prompt: 'x', requestId: 'request-six' })).id, 'jobX')
+    assert.equal((await get('/video-request/request-six')).id, 'jobX')
+  } finally { fs.chmodSync(jobs, 0o700) }
+})
+
+test('only a real "not found" ends the wait for a video', async () => {
+  reset(); gate = (call, req, res) => send(res, { error: 'getaddrinfo ENOTFOUND api.example.com' }, 502)
+  assert.equal((await get('/video/job1')).status, 502)
+  gate = (call, req, res) => send(res, { error: 'no such video' }, 404)
+  assert.equal((await get('/video/job1')).status, 404)
+})
+
+test('media: folders and read errors are answered, and dsh stays up', async () => {
+  const media = path.join(data, 'media')
+  fs.mkdirSync(path.join(media, 'folder.png'), { recursive: true })
+  fs.writeFileSync(path.join(media, 'locked.png'), 'x', { mode: 0o000 })
+  assert.equal((await fetch(`${base}/media/folder.png`)).status, 404)
+  await fetch(`${base}/media/locked.png`).then((r) => r.arrayBuffer()).catch(() => {})
+  assert.equal((await fetch(`${base}/media/..%2F..%2Findex.json`)).status, 404)
+  assert.equal((await fetch(`${base}/boards`)).status, 200)
+})
+
+test('image addresses may not lead into the local network', async () => {
+  for (const ip of ['127.0.0.1', '10.1.2.3', '192.168.1.1', '172.20.0.1', '169.254.169.254', '100.64.0.1', '::1', 'fd00::1', 'fe80::1', '::ffff:127.0.0.1', 'nonsense']) assert.equal(isInternalAddress(ip), true, ip)
+  for (const ip of ['1.1.1.1', '8.8.8.8', '198.18.0.5', '2606:4700::1111']) assert.equal(isInternalAddress(ip), false, ip)
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
+  const secret = http.createServer((q, r) => { secret.hits = (secret.hits || 0) + 1; r.end('secret') })
+  await listen(secret)
+  const inside = `http://127.0.0.1:${secret.address().port}/`
+  const own = `http://127.0.0.1:${gateway.address().port}`
+  let url
+  gate = (call, req, res) => {
+    if (call.url === '/ok.png') { res.writeHead(200, { 'content-type': 'image/png' }); res.end(png); return true }
+    if (call.url === '/hop') { res.writeHead(302, { location: inside }); res.end(); return true }
+    if (call.url === '/page') { res.writeHead(200, { 'content-type': 'image/png' }); res.end('<html>'); return true }
+    return send(res, { data: [{ url }] })
+  }
+  const ask = (u) => { url = u; return post('/image', { model: 'm', prompt: 'x' }) }
+  try {
+    assert.match((await ask(`${own}/ok.png`)).images[0], /\/media\/[\w.-]+\.png$/)
+    for (const bad of [inside, `${own}/hop`, `${own}/page`, 'file:///etc/passwd']) {
+      const r = await ask(bad)
+      assert.equal(r.status, 502, bad)
+      assert.ok(!JSON.stringify(r).includes('secret'))
+    }
+    assert.equal(secret.hits, undefined)
+  } finally { secret.close() }
+})
+
+test('the list of canvases cannot be overwritten as if it were a canvas', async () => {
+  for (const id of ['index', 'INDEX']) assert.equal((await post(`/boards/${id}`, { doc: { notes: [] } })).status, 400)
+  assert.equal((await post('/boards/index/delete', {})).status, 400)
 })

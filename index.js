@@ -15,6 +15,8 @@
 import { promises as fsp, createReadStream, createWriteStream } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
+import { lookup } from 'node:dns/promises'
+import { BlockList, isIP } from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { Readable } from 'node:stream'
@@ -73,7 +75,7 @@ async function upstreamError(res) {
       message = (j.error && (j.error.message || j.error)) || j.message || message
     } catch { if (body) message = body.slice(0, 500) }
   } catch { /* keep status text */ }
-  return Object.assign(new Error(String(message)), { status: 502 })
+  return Object.assign(new Error(String(message)), { status: 502, upstream: res.status })
 }
 
 function run(cmd, args, signal) {
@@ -102,9 +104,19 @@ function messageText(message) {
   return ''
 }
 
-/** Every top-level JSON object in a model reply, in order; prose, code fences and thinking blocks are skipped. */
+/**
+ * Every top-level JSON object in a model reply, in order. Prose and code fences
+ * are skipped, and so is thinking: everything up to the last closing tag, or
+ * from an opening tag that never closes. A broken object makes the whole reply
+ * unreadable, because whatever else is in there may be a draft or a rejected
+ * option. Reads each character once: replies can be long and this blocks dsh.
+ */
 export function jsonObjects(text) {
-  const s = String(text || '').replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '')
+  let s = String(text || '')
+  const closed = Math.max(s.lastIndexOf('</think>'), s.lastIndexOf('</thinking>'))
+  if (closed >= 0) s = s.slice(s.indexOf('>', closed) + 1)
+  const open = s.search(/<think(?:ing)?>/)
+  if (open >= 0) s = s.slice(0, open)
   const found = []
   for (let i = s.indexOf('{'); i >= 0; i = s.indexOf('{', i)) {
     let depth = 0
@@ -119,9 +131,11 @@ export function jsonObjects(text) {
       else if (ch === '{') depth += 1
       else if (ch === '}') { depth -= 1; if (!depth) { end = k; break } }
     }
-    let value
-    if (end > 0) { try { value = JSON.parse(s.slice(i, end + 1)) } catch { /* not JSON; look further in */ } }
-    if (value && typeof value === 'object') { found.push(value); i = end + 1 } else i += 1
+    if (end < 0) return []
+    if (/^\{\s*["}]/.test(s.slice(i, i + 200))) { // anything else in braces is prose
+      try { found.push(JSON.parse(s.slice(i, end + 1))) } catch { return [] }
+    }
+    i = end + 1
   }
   return found
 }
@@ -137,7 +151,7 @@ export function parseChoice(text, options) {
     const named = new Set([byNumber >= 0 ? byNumber : exact(j.index), ...[j.choice, j.option, j.label, j.answer].map(exact)].filter((i) => i >= 0))
     return named.size === 1 ? { index: [...named][0], reason: String(j.reason || '') } : null // none, or two that disagree
   }).filter(Boolean)
-  if (valid.length) return valid[valid.length - 1]
+  if (valid.length) return valid.every((v) => v.index === valid[0].index) ? valid[valid.length - 1] : null
   const bare = String(text || '').trim()
   const named = exact(bare)
   const byNumber = inRange(wholeNumber(bare))
@@ -162,8 +176,9 @@ export function parseReview(text, count) {
       // Without numbers, position is only trustworthy when nothing is missing.
       if (rows.length !== count) continue
       numbers = rows.map((_, i) => i)
-    } else if (!numbers.includes(0) && Math.max(...numbers) === count && Math.min(...numbers) >= 1) {
-      numbers = numbers.map((n) => n - 1) // counted from one
+    } else if (!numbers.includes(0)) {
+      if (Math.max(...numbers) !== count || Math.min(...numbers) < 1) continue // counted from zero or from one? Unclear, so ask again
+      numbers = numbers.map((n) => n - 1)
     }
     const scores = Array.from({ length: count }, (_, i) => {
       const mine = rows.filter((_, k) => numbers[k] === i)
@@ -190,15 +205,31 @@ export function judge(criteria, scores, passScore) {
   return { verdict, pass: verdict === 'pass', score, mustFailed, unrated, criteria: rated }
 }
 
+const INTERNAL = new BlockList()
+for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['224.0.0.0', 3]]) INTERNAL.addSubnet(net, bits, 'ipv4')
+for (const [net, bits] of [['::', 127], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['64:ff9b::', 96]]) INTERNAL.addSubnet(net, bits, 'ipv6')
+/** Loopback, private and link-local addresses. 198.18.0.0/15 is left out: proxies such as Clash answer every lookup from it. */
+export function isInternalAddress(ip) {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip)
+  const address = mapped ? mapped[1] : ip
+  const family = isIP(address)
+  return !family || INTERNAL.check(address, family === 6 ? 'ipv6' : 'ipv4')
+}
+
+const MAX_IMAGE = 50 * 1024 * 1024
 const DEFAULT_LIMITS = { text: 4, image: 2, video: 1 }
 
 export function apply(ctx, config = {}) {
   const base = String(config.baseURL || 'http://127.0.0.1:3425').replace(/\/+$/, '')
-  const apiKey = config.apiKeyEnv ? process.env[config.apiKeyEnv] : process.env.MAGPIE_GATEWAY_KEY
+  const gateway = URL.canParse(base) ? new URL(base) : { origin: '', hostname: '' }
+  // The Magpie key is only a default for a gateway on this machine; any other address needs its own apiKeyEnv.
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(gateway.hostname)
+  const apiKey = config.apiKeyEnv ? process.env[config.apiKeyEnv] : local ? process.env.MAGPIE_GATEWAY_KEY : undefined
   const mediaDir = config.mediaDir || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'infinite-canvas', 'media')
   const ffmpeg = config.ffmpeg || 'ffmpeg'
   const downloads = new Map()
   const creating = new Map()
+  const created = new Map() // request id -> job id, in case the ledger cannot be written
   const dataDir = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'infinite-canvas')
   const jobsDir = config.jobsDir || join(dataDir, 'jobs')
   const limits = Object.fromEntries(Object.entries(DEFAULT_LIMITS).map(([kind, n]) => {
@@ -379,6 +410,40 @@ export function apply(ctx, config = {}) {
 
   // ------------------------------------------------------------ images and video
 
+  /**
+   * Download an image the gateway points to. The address comes from a model
+   * provider, so it may not lead into the user's own network (the gateway itself
+   * excepted), and the answer must be an image of a sane size.
+   */
+  async function fetchImage(address, signal) {
+    let url = new URL(address)
+    for (let hop = 0; hop < 5; hop += 1) {
+      if (!['http:', 'https:'].includes(url.protocol)) break
+      if (url.origin !== gateway.origin) {
+        const hosts = await lookup(url.hostname.replace(/^\[|\]$/g, ''), { all: true })
+        if (hosts.some((h) => isInternalAddress(h.address))) throw Object.assign(new Error('The gateway returned an image address inside your own network; it was not opened'), { status: 502 })
+      }
+      const r = await fetch(url, { signal, redirect: 'manual' })
+      if (r.status >= 300 && r.status < 400 && r.headers.get('location')) {
+        await r.body?.cancel()
+        url = new URL(r.headers.get('location'), url)
+        continue
+      }
+      if (!r.ok) { await r.body?.cancel(); throw Object.assign(new Error(`The image could not be downloaded (${r.status})`), { status: 502 }) }
+      const chunks = []
+      let size = 0
+      for await (const chunk of r.body) {
+        size += chunk.length
+        if (size > MAX_IMAGE) throw Object.assign(new Error('The image is too large'), { status: 502 })
+        chunks.push(chunk)
+      }
+      const buf = Buffer.concat(chunks)
+      if (!['png', 'jpg', 'webp', 'gif'].includes(sniffExt(buf))) throw Object.assign(new Error('The address the gateway returned is not an image'), { status: 502 })
+      return buf
+    }
+    throw Object.assign(new Error('The image address could not be followed'), { status: 502 })
+  }
+
   async function saveImageItems(items, signal) {
     const images = []
     for (const item of items) {
@@ -390,10 +455,7 @@ export function apply(ctx, config = {}) {
         const m = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(item.url)
         if (m) { type = m[1]; buf = Buffer.from(decodeURIComponent(m[3]), m[2] ? 'base64' : 'utf8') }
       } else if (typeof item.url === 'string') {
-        const r = await fetch(item.url, { signal })
-        if (!r.ok) throw await upstreamError(r)
-        type = r.headers.get('content-type') || undefined
-        buf = Buffer.from(await r.arrayBuffer())
+        buf = await fetchImage(item.url, signal)
       }
       if (buf && buf.length) images.push(await saveMedia(buf, sniffExt(buf, type)))
     }
@@ -422,7 +484,7 @@ export function apply(ctx, config = {}) {
       up = await postJson('/v1/images/generations', payload, signal)
     }
     const json = await up.json()
-    const images = await saveImageItems(Array.isArray(json.data) ? json.data : [], signal)
+    const images = await saveImageItems(Array.isArray(json.data) ? json.data.slice(0, n) : [], signal)
     if (!images.length) return sendJson(res, 502, { error: 'The model returned no image' })
     sendJson(res, 200, { images })
   }
@@ -446,7 +508,7 @@ export function apply(ctx, config = {}) {
       up = await postJson('/v1/videos', payload)
     }
     const json = await up.json()
-    if (!json.id) throw Object.assign(new Error('The gateway accepted the video but returned no job id'), { status: 502 })
+    if (!json.id) throw Object.assign(new Error('The gateway accepted the video but returned no job id'), { status: 409, code: 'uncertain' })
     return { id: String(json.id), status: json.status || 'queued', progress: json.progress || 0 }
   }
 
@@ -467,21 +529,24 @@ export function apply(ctx, config = {}) {
     if (!validRequest(rid)) return sendJson(res, 400, { error: 'bad request id' })
     if (!creating.has(rid)) {
       creating.set(rid, (async () => {
-        const known = await readLedger(rid)
+        const known = created.has(rid) ? { id: created.get(rid) } : await readLedger(rid)
         if (known && known.id) return { id: known.id, status: 'queued', progress: 0 }
         if (known) throw Object.assign(new Error('This video request was interrupted while it was being created'), { status: 409, code: 'uncertain' })
         await writeLedger(rid, { state: 'creating', model: body.model })
         let job
         try { job = await requestVideo(body) } catch (error) {
-          // An answer from the gateway, or no connection at all, means there is no job. Anything else may have been billed.
-          const code = error && error.cause && error.cause.code
-          if (!(error && error.status) && !['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(code) && !(error && error.code)) {
-            throw Object.assign(new Error(`Lost the gateway while it was creating this video: ${error.message}`), { status: 409, code: 'uncertain' })
-          }
+          // No job exists if the gateway refused (4xx), could not be reached, or was never asked. Anything else may have been billed.
+          const { upstream: answer, status, code } = error || {}
+          const reached = error && error.cause && error.cause.code
+          const refused = answer ? answer >= 400 && answer < 500 && answer !== 408
+            : code !== 'uncertain' && (status || code || ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(reached))
+          if (!refused) throw Object.assign(new Error(String((error && error.message) || error)), { status: 409, code: 'uncertain' })
           await fsp.rm(ledgerFile(rid), { force: true }).catch(() => {})
           throw error
         }
-        await writeLedger(rid, { state: 'created', model: body.model, id: job.id })
+        created.set(rid, job.id)
+        // The video exists now: a full disk must not cost the user its id.
+        await writeLedger(rid, { state: 'created', model: body.model, id: job.id }).catch((error) => console.error('[infinite-canvas] could not record video job', job.id, error.message))
         return job
       })().finally(() => creating.delete(rid)))
     }
@@ -492,7 +557,7 @@ export function apply(ctx, config = {}) {
   async function findVideo(res, rid) {
     if (!validRequest(rid)) return sendJson(res, 400, { error: 'bad request id' })
     if (creating.has(rid)) return sendJson(res, 200, await creating.get(rid))
-    const known = await readLedger(rid)
+    const known = created.has(rid) ? { id: created.get(rid) } : await readLedger(rid)
     if (known && known.id) return sendJson(res, 200, { id: known.id })
     if (known) return sendJson(res, 409, { error: 'This video request was interrupted while it was being created', code: 'uncertain' })
     sendJson(res, 404, { error: 'This video request never reached the gateway', code: 'unknown-request' })
@@ -520,7 +585,9 @@ export function apply(ctx, config = {}) {
     try {
       json = await (await upstream(`/v1/videos/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(20_000) })).json()
     } catch (error) {
-      return sendJson(res, /isn't the id|not.?found/i.test(String(error.message)) ? 404 : 502, { error: String(error.message || error) })
+      const message = String(error.message || error)
+      const gone = error.upstream === 404 || /isn't the id/i.test(message) || (error.upstream < 500 && /\bnot[ _-]?found\b/i.test(message))
+      return sendJson(res, gone ? 404 : 502, { error: message })
     }
     const status = json.status || 'in_progress'
     if (status === 'completed') return sendJson(res, 200, { status, progress: 100, url: await downloadVideo(id) })
@@ -549,6 +616,9 @@ export function apply(ctx, config = {}) {
       try {
         await run('say', args, signal)
         await run('afconvert', ['-f', 'm4af', '-d', 'aac', tmp, join(mediaDir, name)], signal)
+      } catch (error) {
+        await fsp.rm(join(mediaDir, name), { force: true }).catch(() => {})
+        throw error
       } finally {
         fsp.rm(tmp, { force: true }).catch(() => {})
       }
@@ -565,11 +635,14 @@ export function apply(ctx, config = {}) {
   async function toWav(file, signal) {
     const out = join(tmpdir(), `ic-stt-${randomUUID()}.wav`)
     try {
-      await run(ffmpeg, ['-y', '-loglevel', 'error', '-i', file, '-vn', '-ac', '1', '-ar', '16000', out], signal)
-    } catch {
-      await run('afconvert', ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', file, out], signal)
-    }
-    try { return await fsp.readFile(out) } finally { fsp.rm(out, { force: true }).catch(() => {}) }
+      try {
+        await run(ffmpeg, ['-y', '-loglevel', 'error', '-i', file, '-vn', '-ac', '1', '-ar', '16000', out], signal)
+      } catch (error) {
+        if (signal && signal.aborted) throw error
+        await run('afconvert', ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', file, out], signal)
+      }
+      return await fsp.readFile(out)
+    } finally { await fsp.rm(out, { force: true }).catch(() => {}) }
   }
 
   /** Transcribe the audio of any media file (audio or video) with an ASR endpoint or an audio-capable chat model. */
@@ -686,7 +759,8 @@ export function apply(ctx, config = {}) {
     if (!/^[\w.-]+$/.test(name) || name.endsWith('.part')) return sendJson(res, 404, { error: 'not found' })
     const file = join(mediaDir, name)
     let stat
-    try { stat = await fsp.stat(file) } catch { return sendJson(res, 404, { error: 'not found' }) }
+    try { stat = await fsp.stat(file) } catch { /* answered below */ }
+    if (!stat || !stat.isFile()) return sendJson(res, 404, { error: 'not found' })
     const ext = name.split('.').pop().toLowerCase()
     const headers = {
       'content-type': MIME[ext] || 'application/octet-stream',
@@ -694,6 +768,8 @@ export function apply(ctx, config = {}) {
       'cache-control': 'private, max-age=31536000, immutable',
       'x-content-type-options': 'nosniff',
     }
+    // pipeline closes the file when the browser leaves, and a read error ends this answer instead of dsh.
+    const send = (part) => pipeline(createReadStream(file, part), res).catch(() => { res.destroy() })
     const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '')
     if (range && (range[1] || range[2])) {
       let start = range[1] ? Number(range[1]) : stat.size - Number(range[2])
@@ -703,11 +779,11 @@ export function apply(ctx, config = {}) {
       if (start > end) { res.writeHead(416, { 'content-range': `bytes */${stat.size}` }); return res.end() }
       res.writeHead(206, { ...headers, 'content-range': `bytes ${start}-${end}/${stat.size}`, 'content-length': end - start + 1 })
       if (req.method === 'HEAD') return res.end()
-      return createReadStream(file, { start, end }).pipe(res)
+      return send({ start, end })
     }
     res.writeHead(200, { ...headers, 'content-length': stat.size })
     if (req.method === 'HEAD') return res.end()
-    createReadStream(file).pipe(res)
+    return send()
   }
 
   /** State-changing requests must come from this page: a custom header forces a CORS preflight other origins cannot pass. */
@@ -833,7 +909,7 @@ export function apply(ctx, config = {}) {
 
   const boardsDir = config.boardsDir || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'infinite-canvas', 'boards')
   const indexFile = join(boardsDir, 'index.json')
-  const validId = (id) => typeof id === 'string' && /^[\w-]{1,64}$/.test(id)
+  const validId = (id) => typeof id === 'string' && /^(?!index$)[\w-]{1,64}$/i.test(id) // index.json is the list itself
   let indexQueue = Promise.resolve()
 
   async function writeAtomic(file, text) {
