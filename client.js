@@ -210,8 +210,8 @@ window.__ModuleLoader__.load({
         'standHint.stale': '输入或参数改过，这是改动之前的结果', 'standHint.maybe': '上游会重新运行，结果变了这里才需要重跑',
         stopAll: '停止', addModule: '添加模块', runNode: '运行到此节点', stopNode: '停止',
         zoomIn: '放大', zoomOut: '缩小', resetZoom: '重置为 100%', fit: '适应内容',
-        deleteNode: '删除', color: '颜色', resize: '调整大小', placeholder: '双击输入内容…',
-        hint: '双击空白处添加模块 · 从右侧输出口拖到左侧输入口连线 · 拖动空白处平移 · ⌘/Ctrl + 滚轮缩放 · 双击分页改名 · 分页 × 只关闭不删除，存档在「画布库」',
+        undo: '撤销', redo: '重做', duplicateNodes: '复制一份', selectedN: '已选 {n} 个节点', copiedN: '已复制 {n} 个节点', deleteNode: '删除', color: '颜色', resize: '调整大小', placeholder: '双击输入内容…',
+        hint: '双击空白处添加模块 · 从右侧输出口拖到左侧输入口连线 · 拖动空白处平移，按住 Shift 拖动框选 · ⌘/Ctrl + 滚轮缩放 · ⌘/Ctrl + Z 撤销 · 双击分页改名 · 分页 × 只关闭不删除，存档在「画布库」',
         welcome: '欢迎来到工作流画布 👋\n\n双击空白处添加模块；从节点右侧的彩色输出口拖到另一个节点左侧的输入口即可连线，颜色代表数据类型。\n点「运行工作流」从上游到下游依次执行；决策、条件节点会只放行被选中的分支。',
         loadingModels: '正在加载模型…', modelsError: '无法获取模型列表：{msg}', retry: '重试',
         upload: '上传', replace: '替换', record: '录音', stopRecord: '停止录音', uploading: '上传中…', micError: '无法使用麦克风：{msg}',
@@ -239,7 +239,7 @@ window.__ModuleLoader__.load({
         cancel: '取消', confirmDelete: '删除「{name}」？', copySuffix: '副本', boardRunning: '工作流运行中',
         library: '画布库', openLibrary: '打开画布库', closeLibrary: '关闭', closeTab: '关闭分页（存档保留）', rename: '改名',
         exportBoard: '导出 JSON', importBoard: '导入', revealFolder: '打开存档文件夹', searchBoards: '搜索画布…',
-        boardCount: '共 {n} 张', nodeCount: '{n} 个节点', opened: '已打开', noBoards: '还没有画布', noMatches: '没有匹配的画布',
+        trashN: '最近删除 ({n})', restore: '恢复', unnamedBoard: '未命名画布', deletedAt: '{when}删除', boardCount: '共 {n} 张', nodeCount: '{n} 个节点', opened: '已打开', noBoards: '还没有画布', noMatches: '没有匹配的画布',
         noOpenBoards: '没有打开的画布', loading: '加载中…', savedIn: '存档位置：{dir}', saveFailed: '保存失败：{msg}',
         importInvalid: '不是有效的画布文件', justNow: '刚刚', minutesAgo: '{n} 分钟前', hoursAgo: '{n} 小时前', daysAgo: '{n} 天前',
         'st.manual': '待人工', 'st.interrupted': '已中断',
@@ -288,8 +288,8 @@ window.__ModuleLoader__.load({
         'standHint.stale': 'The inputs or settings have changed since this result was made', 'standHint.maybe': 'Something above will run again. This only reruns if that changes its inputs',
         stopAll: 'Stop', addModule: 'Add module', runNode: 'Run up to this node', stopNode: 'Stop',
         zoomIn: 'Zoom in', zoomOut: 'Zoom out', resetZoom: 'Reset to 100%', fit: 'Fit content',
-        deleteNode: 'Delete', color: 'Color', resize: 'Resize', placeholder: 'Double-click to type…',
-        hint: 'Double-click empty space to add a module · Drag from an output port to an input port to connect · Drag empty space to pan · ⌘/Ctrl + wheel to zoom · Double-click a tab to rename · Closing a tab keeps the canvas in the Library',
+        undo: 'Undo', redo: 'Redo', duplicateNodes: 'Duplicate', selectedN: '{n} nodes selected', copiedN: 'Copied nodes: {n}', deleteNode: 'Delete', color: 'Color', resize: 'Resize', placeholder: 'Double-click to type…',
+        hint: 'Double-click empty space to add a module · Drag from an output port to an input port to connect · Drag empty space to pan, with Shift to select · ⌘/Ctrl + wheel to zoom · ⌘/Ctrl + Z to undo · Double-click a tab to rename · Closing a tab keeps the canvas in the Library',
         welcome: 'Welcome to the workflow canvas 👋\n\nDouble-click empty space to add a module. Drag from a colored output port on the right of a node to an input port on the left of another; colors are data types.\nRun workflow executes upstream to downstream; decision and condition nodes only let the chosen branch through.',
         loadingModels: 'Loading models…', modelsError: 'Could not load models: {msg}', retry: 'Retry',
         upload: 'Upload', replace: 'Replace', record: 'Record', stopRecord: 'Stop recording', uploading: 'Uploading…', micError: 'Microphone unavailable: {msg}',
@@ -317,7 +317,7 @@ window.__ModuleLoader__.load({
         cancel: 'Cancel', confirmDelete: 'Delete "{name}"?', copySuffix: 'copy', boardRunning: 'Workflow running',
         library: 'Library', openLibrary: 'Open library', closeLibrary: 'Close', closeTab: 'Close tab (canvas stays saved)', rename: 'Rename',
         exportBoard: 'Export JSON', importBoard: 'Import', revealFolder: 'Show save folder', searchBoards: 'Search canvases…',
-        boardCount: '{n} total', nodeCount: '{n} nodes', opened: 'Open', noBoards: 'No canvases yet', noMatches: 'No matching canvases',
+        trashN: 'Recently deleted ({n})', restore: 'Restore', unnamedBoard: 'Untitled canvas', deletedAt: 'deleted {when}', boardCount: '{n} total', nodeCount: '{n} nodes', opened: 'Open', noBoards: 'No canvases yet', noMatches: 'No matching canvases',
         noOpenBoards: 'No canvas is open', loading: 'Loading…', savedIn: 'Saved in {dir}', saveFailed: 'Save failed: {msg}',
         importInvalid: 'Not a valid canvas file', justNow: 'just now', minutesAgo: '{n} min ago', hoursAgo: '{n} h ago', daysAgo: '{n} d ago',
         'st.manual': 'Needs you', 'st.interrupted': 'Interrupted',
@@ -651,8 +651,10 @@ window.__ModuleLoader__.load({
       if (Array.isArray(v)) return v.every((x) => ownMediaOnly(x, key));
       return !v || typeof v !== 'object' || Object.entries(v).every(([k, x]) => ownMediaOnly(x, k));
     }
+    const COLOR = /^#[0-9a-f]{3,8}$/i; // used as CSS, where other values could load something
     const dropForeignMedia = (n) => {
       const clean = { ...n };
+      if (n.color != null && !COLOR.test(n.color)) clean.color = COLORS[0];
       if (!ownMediaOnly(n.params)) clean.params = { ...n.params, url: '' };
       if (!ownMediaOnly(n.outputs)) Object.assign(clean, { outputs: {}, key: undefined, status: 'idle', error: null });
       return clean;
@@ -674,6 +676,218 @@ window.__ModuleLoader__.load({
         subscribe(f) { subs.add(f); return () => subs.delete(f); },
       };
     }
+
+    // ------------------------------------------------------------ undo
+
+    /** What a person can change about a node, besides its parameters. Everything else comes from runs, and undo leaves it alone. */
+    const EDITABLE = ['x', 'y', 'w', 'h', 'text', 'color'];
+    const HISTORY = { steps: 100, pause: 1000 };
+    const sameItems = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+    /**
+     * What an edit changed, or null. Each entry is a pair: how it was, how it is.
+     * - fields: node id -> field -> pair (parameters as `params.<key>`). order: the node ids, when nodes came or went. edges: the whole list,
+     *   because the order of links into one port is part of what a node sends.
+     */
+    function editBetween(a, b) {
+      const fields = new Map();
+      const was = new Map(a.notes.map((n) => [n.id, n]));
+      for (const n of b.notes) {
+        const o = was.get(n.id);
+        if (!o || o === n) continue;
+        const pairs = {};
+        for (const k of EDITABLE) if (o[k] !== n[k]) pairs[k] = [o[k], n[k]];
+        const [p, q] = [o.params || {}, n.params || {}];
+        for (const k of new Set([...Object.keys(p), ...Object.keys(q)])) if (p[k] !== q[k]) pairs[`params.${k}`] = [p[k], q[k]];
+        if (Object.keys(pairs).length) fields.set(n.id, pairs);
+      }
+      const [from, to] = [a.notes.map((n) => n.id), b.notes.map((n) => n.id)];
+      const order = sameItems(from, to) ? null : [from, to];
+      const edges = sameItems(a.edges, b.edges) ? null : [a.edges, b.edges];
+      return fields.size || order || edges ? { fields, order, edges } : null;
+    }
+    /** Two edits in a row as one, or null when the second took the first back. */
+    function joinEdits(a, b) {
+      const fields = new Map(a.fields);
+      for (const [id, pairs] of b.fields) {
+        const all = { ...fields.get(id) };
+        for (const [k, [from, to]] of Object.entries(pairs)) {
+          const first = all[k] ? all[k][0] : from;
+          if (first === to) delete all[k]; else all[k] = [first, to];
+        }
+        if (Object.keys(all).length) fields.set(id, all); else fields.delete(id);
+      }
+      const both = (x, y) => { const pair = x && y ? [x[0], y[1]] : x || y; return pair && !sameItems(pair[0], pair[1]) ? pair : null; };
+      const [order, edges] = [both(a.order, b.order), both(a.edges, b.edges)];
+      return fields.size || order || edges ? { fields, order, edges } : null;
+    }
+
+    /**
+     * The edits made to one canvas, newest last. Undo puts back only what an edit changed, so a result
+     * that has arrived since stays. Nodes taken off the canvas are kept as long as a step can bring
+     * them back, and a run that is still busy with one goes on writing to it here.
+     */
+    function createHistory(store) {
+      let past = [];
+      let future = [];
+      const away = new Map();
+
+      /** Put one side of a step on the canvas: 0 for how it was, 1 for how it became. */
+      function apply(step, side) {
+        const d = store.get();
+        let { notes } = d;
+        const back = [];
+        if (step.order) {
+          const here = new Map(notes.map((n) => [n.id, n]));
+          const ids = new Set(step.order[side]);
+          const gone = new Set(step.order[1 - side].filter((id) => !ids.has(id)));
+          for (const id of gone) if (here.has(id)) { away.set(id, here.get(id)); here.delete(id); }
+          for (const id of ids) if (!here.has(id) && away.has(id)) { here.set(id, away.get(id)); away.delete(id); back.push(id); }
+          notes = [...ids].filter((id) => here.has(id)).map((id) => here.get(id));
+          for (const [id, n] of here) if (!ids.has(id)) notes.push(n);
+        }
+        if (step.fields.size) {
+          notes = notes.map((n) => {
+            const pairs = step.fields.get(n.id);
+            if (!pairs) return n;
+            const next = { ...n, params: { ...n.params } };
+            if (!n.params) delete next.params;
+            for (const [k, pair] of Object.entries(pairs)) {
+              const [at, key] = k.startsWith('params.') ? [next.params || (next.params = {}), k.slice(7)] : [next, k];
+              if (pair[side] === undefined) delete at[key]; else at[key] = pair[side];
+            }
+            return next;
+          });
+        }
+        const edges = step.edges ? step.edges[side] : d.edges;
+        store.set({ ...d, notes, edges });
+        const here = new Set(notes.map((n) => n.id));
+        const ids = [...new Set([...step.fields.keys(), ...back])].filter((id) => here.has(id));
+        const near = (step.edges || [[], []]).flat().filter((e) => step.edges[0].includes(e) !== step.edges[1].includes(e)).flatMap((e) => [e.from, e.to]).filter((id) => here.has(id));
+        return { ids, back, near }; // near: only the links of these changed
+      }
+
+      /** Let go of removed nodes that no step can bring back any more. */
+      function tidy() {
+        if (past.length > HISTORY.steps) past = past.slice(-HISTORY.steps);
+        if (!away.size) return;
+        const kept = new Set([...past, ...future].flatMap((s) => (s.order ? s.order.flat() : [])));
+        for (const id of away.keys()) if (!kept.has(id)) away.delete(id);
+      }
+
+      function move(from, to, side, only) {
+        const step = from[from.length - 1];
+        if (!step || (only && !within(step, only))) return null;
+        from.pop();
+        step.group = null; // what is done next is a step of its own
+        to.push(step);
+        return apply(step, side);
+      }
+      /** Whether a step changed nothing but the settings or the text of this node. */
+      const within = (step, id) => !step.order && !step.edges && step.fields.size === 1 && step.fields.has(id)
+        && Object.keys(step.fields.get(id)).every((k) => k === 'text' || k.startsWith('params.'));
+
+      return {
+        /**
+         * Change the canvas by hand. Edits with the same `group` count as one step: for a string while they follow
+         * each other closely (typing), for an object however long it takes (one drag).
+         */
+        edit(change, group) {
+          const a = store.get();
+          const b = change(a);
+          const step = editBetween(a, b);
+          if (step) {
+            const now = Date.now();
+            const last = past[past.length - 1];
+            const joins = !!last && !!group && last.group === group && !future.length && (typeof group === 'object' || now - last.at < HISTORY.pause);
+            const whole = joins ? joinEdits(last, step) : step;
+            if (joins) past.pop();
+            if (whole) past.push({ ...whole, group, at: now });
+            future = [];
+            if (step.order) { const stay = new Set(step.order[1]); for (const n of a.notes) if (!stay.has(n.id)) away.set(n.id, n); }
+            tidy();
+          }
+          store.set(b);
+        },
+        /** With `only`, the id of a node being typed in: nothing outside that node's own text and settings is touched. */
+        undo: (only) => move(past, future, 0, only),
+        redo: (only) => move(future, past, 1, only),
+        /** Take back a gesture that came to nothing, as if it had not been made. */
+        cancel(group) { const last = past[past.length - 1]; if (last && last.group === group) { past.pop(); apply(last, 0); tidy(); } },
+        /** Write to a node that is off the canvas. */
+        patch(id, change) { if (away.has(id)) away.set(id, change(away.get(id))); },
+        can: () => ({ undo: past.length, redo: future.length }),
+        away,
+      };
+    }
+
+    // ------------------------------------------------------------ links and copied nodes
+
+    /** A link from `from` to `to` closes a loop when `to` already reaches `from`. */
+    function wouldLoop(edges, from, to) {
+      const stack = [to];
+      const seen = new Set();
+      while (stack.length) {
+        const x = stack.pop();
+        if (x === from) return true;
+        if (seen.has(x)) continue;
+        seen.add(x);
+        for (const e of edges) if (e.from === x) stack.push(e.to);
+      }
+      return false;
+    }
+    /** The links of a canvas with one more, or why it cannot be made. */
+    function linked(d, { from, fromPort, to, toPort }) {
+      const a = d.notes.find((n) => n.id === from);
+      const b = d.notes.find((n) => n.id === to);
+      const out = a && outputsOf(a).find((p) => p.id === fromPort);
+      const inp = b && inputsOf(b).find((p) => p.id === toPort);
+      if (!out || !inp || from === to) return {};
+      if (!compatible(out.type, inp.type)) return { problem: 'badLink', types: { from: out.type, to: inp.type } };
+      if (wouldLoop(d.edges, from, to)) return { problem: 'loopLink' };
+      const edges = d.edges.filter((e) => !(e.to === to && e.toPort === toPort && (!inp.multi || (e.from === from && e.fromPort === fromPort))));
+      return { edges: [...edges, { id: uid(), from, fromPort, to, toPort }] };
+    }
+
+    const CLIP_KIND = 'dsh-infinite-canvas/nodes';
+    /** Nodes as they go on the clipboard: what a person put into them and the links between them, no results. */
+    function copyNodes(d, ids) {
+      const notes = d.notes.filter((n) => ids.includes(n.id)).sort((a, b) => (a.z || 1) - (b.z || 1))
+        .map(({ id, type, x, y, w, h: height, text, color, params }) => ({ id, type: type || 'note', x, y, w, h: height, text, color, params }));
+      const edges = d.edges.filter((e) => ids.includes(e.from) && ids.includes(e.to)).map(({ from, fromPort, to, toPort }) => ({ from, fromPort, to, toPort }));
+      return { kind: CLIP_KIND, version: 1, notes, edges };
+    }
+    /** Copied nodes ready to be added, with ids of their own, or null. The clipboard may hold anything, so only what is known is taken over. */
+    function readNodes(text) {
+      let j = text;
+      if (typeof text === 'string') { if (!text.includes(CLIP_KIND)) return null; try { j = JSON.parse(text); } catch (_) { return null; } }
+      if (!j || j.kind !== CLIP_KIND || !Array.isArray(j.notes)) return null;
+      const ids = new Map();
+      const num = (v, fallback, min = -1e6, max = 1e6) => (Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : fallback);
+      const notes = [];
+      for (const n of j.notes) {
+        if (!n || typeof n.id !== 'string' || ids.has(n.id) || !Object.hasOwn(MODULES, n.type)) continue;
+        const [w, height] = MODULES[n.type].size;
+        const node = { id: uid(), type: n.type, x: num(n.x, 0), y: num(n.y, 0), w: num(n.w, w, 200, 4000), h: num(n.h, height, 120, 4000), status: 'idle', outputs: {} };
+        if (n.type === 'note') Object.assign(node, { text: typeof n.text === 'string' ? n.text : '', color: typeof n.color === 'string' ? n.color : COLORS[0] });
+        else {
+          const known = new Set([...(MODULES[n.type].params || []).map((p) => p.key), ...(MODULES[n.type].source ? ['name'] : [])]);
+          node.params = Object.fromEntries(Object.entries(n.params && typeof n.params === 'object' ? n.params : {}).filter(([k, v]) => known.has(k) && ['string', 'number', 'boolean'].includes(typeof v)));
+        }
+        ids.set(n.id, node.id);
+        notes.push(dropForeignMedia(node));
+      }
+      let edges = [];
+      for (const e of Array.isArray(j.edges) ? j.edges : []) {
+        if (e && ids.has(e.from) && ids.has(e.to)) edges = linked({ notes, edges }, { ...e, from: ids.get(e.from), to: ids.get(e.to) }).edges || edges;
+      }
+      return notes.length ? { notes, edges } : null;
+    }
+    const boundsOf = (notes) => ({
+      left: Math.min(...notes.map((n) => n.x)), top: Math.min(...notes.map((n) => n.y)),
+      right: Math.max(...notes.map((n) => n.x + n.w)), bottom: Math.max(...notes.map((n) => n.y + n.h)),
+    });
+    const touches = (a, b) => a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top;
 
     /** Port centres in world coordinates; the layout is fixed so edges never need DOM measurement. */
     function inPortPos(n, i) { return { x: n.x, y: n.y + HEAD_H + PORT_PAD + i * ROW + ROW / 2 }; }
@@ -752,6 +966,10 @@ window.__ModuleLoader__.load({
 .dic-lib-badge{font-size:10px;font-weight:400;padding:1px 6px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);border:1px solid var(--dsw-alias-border-l1)}
 .dic-lib-actions{display:flex;gap:2px;opacity:0;transition:opacity .12s}
 .dic-lib-row:hover .dic-lib-actions,.dic-lib-row:focus-within .dic-lib-actions{opacity:1}
+.dic-lib-trash{flex:none;max-height:45%;display:flex;flex-direction:column;border-top:1px solid var(--dsw-alias-border-l1);padding:6px}
+.dic-lib-trash>.dic-tab-lib{align-self:flex-start;font-weight:400;color:var(--dsw-alias-label-secondary)}
+.dic-lib-trash>.dic-lib-list{padding:0}
+.dic-lib-trash .dic-lib-row{cursor:default}
 .dic-lib-foot{flex:none;padding:8px 14px 10px;border-top:1px solid var(--dsw-alias-border-l1);font-size:11px;color:var(--dsw-alias-label-secondary);
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dic-empty-state{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--dsw-alias-label-secondary)}
@@ -774,8 +992,12 @@ window.__ModuleLoader__.load({
 .dic-mod.st-manual,.dic-mod.st-interrupted{border-color:#d97706}
 .dic-mod.st-skipped{opacity:.55;border-style:dashed}
 .dic-node.dic-sel{box-shadow:0 0 0 2px var(--dsw-alias-brand-primary),0 6px 20px rgba(0,0,0,.18)}
+.dic-note.dic-sel{box-shadow:0 0 0 2px var(--dsw-alias-bg-base),0 0 0 4px var(--dsw-alias-brand-primary),0 6px 20px rgba(0,0,0,.18)}
 .dic-node-bar{position:absolute;left:0;bottom:100%;margin-bottom:6px;display:flex;gap:4px;align-items:center;padding:4px 6px;
   border-radius:8px;background:var(--dsw-alias-bg-overlay);border:1px solid var(--dsw-alias-border-l1);box-shadow:0 4px 12px rgba(0,0,0,.12);white-space:nowrap}
+.dic-node-bar.dic-many{bottom:auto;margin:0;z-index:9;font-size:12px}
+.dic-many>span{padding:0 4px}
+.dic-box{position:absolute;pointer-events:none;border:1px solid var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 8%,transparent)}
 .dic-swatch{width:16px;height:16px;border-radius:50%;border:1px solid rgba(0,0,0,.18);padding:0;cursor:pointer}
 .dic-swatch.dic-on{box-shadow:0 0 0 2px var(--dsw-alias-brand-primary)}
 .dic-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border:none;border-radius:6px;
@@ -876,6 +1098,7 @@ window.__ModuleLoader__.load({
 .dic-btn{display:inline-flex;align-items:center;gap:6px;height:28px;min-width:28px;justify-content:center;padding:0 9px;border:none;border-radius:7px;
   background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;cursor:pointer}
 .dic-btn:hover{background:var(--dsw-alias-bg-layer-2)}
+.dic-btn:disabled{opacity:.35;cursor:default;background:transparent}
 .dic-btn.dic-run{background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-label-primary-foreground,#fff);font-weight:600}
 .dic-btn.dic-run:hover{filter:brightness(1.08)}
 .dic-split{display:inline-flex}
@@ -923,6 +1146,9 @@ window.__ModuleLoader__.load({
       template: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M8 4H6a2 2 0 0 0-2 2v4l-2 2 2 2v4a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v4l2 2-2 2v4a2 2 0 0 1-2 2h-2' })]),
       play: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M7 5l12 7-12 7z', fill: 'currentColor' })]),
       again: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M19 12a7 7 0 1 1-2.2-5.1' }), h('path', { key: 'b', d: 'M19.5 3.5v4.2h-4.2' })]),
+      undo: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M8 5L4 9l4 4' }), h('path', { key: 'b', d: 'M4 9h10a5.5 5.5 0 0 1 0 11H9' })]),
+      redo: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M16 5l4 4-4 4' }), h('path', { key: 'b', d: 'M20 9H10a5.5 5.5 0 0 0 0 11h5' })]),
+      copy: (s) => svgIcon(s, [h('rect', { key: 'a', x: 8, y: 8, width: 12, height: 12, rx: 2 }), h('path', { key: 'b', d: 'M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3' })]),
       down: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M7 10l5 5 5-5' })]),
       stop: (s) => svgIcon(s, [h('rect', { key: 'a', x: 6, y: 6, width: 12, height: 12, rx: 2, fill: 'currentColor' })]),
       plus: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M12 5v14M5 12h14' })]),
@@ -954,8 +1180,20 @@ window.__ModuleLoader__.load({
       const redoing = new Map();
 
       const find = (id) => store.get().notes.find((n) => n.id === id);
-      const update = (id, patch) => store.set((d) => ({ ...d, notes: d.notes.map((n) => (n.id === id ? { ...n, ...(typeof patch === 'function' ? patch(n) : patch) } : n)) }));
-      const setParams = (id, patch) => update(id, (n) => ({ params: { ...(n.params || {}), ...patch } }));
+      const history = createHistory(store);
+      const patched = (d, id, patch) => ({ ...d, notes: d.notes.map((n) => (n.id === id ? { ...n, ...(typeof patch === 'function' ? patch(n) : patch) } : n)) });
+      /** For runs. A node deleted in the meantime still gets its result, in case the deletion is undone. */
+      const update = (id, patch) => (find(id) ? store.set((d) => patched(d, id, patch)) : history.patch(id, (n) => ({ ...n, ...(typeof patch === 'function' ? patch(n) : patch) })));
+      /** For changes made by hand, which can be undone. */
+      const edit = (id, patch, group) => history.edit((d) => patched(d, id, patch), group);
+      function setParams(id, patch) {
+        const node = find(id);
+        if (!node) return;
+        // A model shown as the default is written down before another is chosen: choosing one changes the default, and undo has to lead back to what was shown.
+        const p = node.params || {};
+        if ((modOf(node).params || []).some((s) => s.kind === 'model' && s.key in patch && !p[s.key])) pin(id, withModels(node));
+        edit(id, (n) => ({ params: { ...(n.params || {}), ...patch } }), `${id}:${Object.keys(patch)}`);
+      }
       const toast = (msg) => {
         toastStore.set({ msg, at: Date.now() });
         setTimeout(() => { if (toastStore.get().msg === msg) toastStore.set({ msg: null }); }, 2600);
@@ -1069,7 +1307,8 @@ window.__ModuleLoader__.load({
         if (delay) await sleep(delay, signal);
         for (let polls = 1; ; polls += 1) {
           const job = (find(id) || {}).job;
-          if (!job || job.rid !== rid) throw abortError(); // node deleted, or job discarded
+          if (!find(id)) { update(id, { resume: true }); throw abortError(); } // deleted; picked up again if that is undone
+          if (!job || job.rid !== rid) throw abortError(); // discarded
           let problem;
           try {
             const r = await fetch(API + (job.id ? `/video/${encodeURIComponent(job.id)}` : `/video-request/${encodeURIComponent(rid)}`), { signal });
@@ -1149,7 +1388,7 @@ window.__ModuleLoader__.load({
         try {
           const video = await waitForJob(id, ac.signal, (statusText) => { if (mine()) update(id, { statusText }); });
           // It answers what was asked for then. If the node has been changed since, it shows as out of date.
-          if (mine()) update(id, { status: 'done', outputs: { video }, key: sig || standing(store.get()).get(id).key, error: null, statusText: '', was: undefined, ranAt: Date.now() });
+          if (mine()) update(id, { status: 'done', outputs: { video }, key: sig || (standing(store.get()).get(id) || {}).key, error: null, statusText: '', was: undefined, ranAt: Date.now() });
         } catch (e) {
           if (mine()) settle(id, e);
         } finally { if (mine()) waits.delete(id); }
@@ -1632,7 +1871,7 @@ window.__ModuleLoader__.load({
               if (!works(id)) return act === 'reuse' ? 'ok' : 'hold';
               if (ac.signal.aborted) { unqueue(id); return 'fail'; }
               const node = find(id);
-              if (!node) return 'fail';
+              if (!node) { unqueue(id); return 'fail'; }
               const had = act === 'check' || ['done', 'manual', 'skipped'].includes(node.was);
               if (results.includes('fail')) {
                 if (had) unqueue(id); else update(id, { status: 'error', error: t('upstreamFailed'), was: undefined, wasError: undefined });
@@ -1703,37 +1942,25 @@ window.__ModuleLoader__.load({
       function stop() { if (current) current.abort(); }
       function dispose() { stop(); for (const ac of waits.values()) ac.abort(); }
 
-      /** A link from `from` to `to` closes a loop when `to` already reaches `from`. */
-      function wouldLoop(from, to) {
-        const edges = store.get().edges;
-        const stack = [to];
-        const seen = new Set();
-        while (stack.length) {
-          const x = stack.pop();
-          if (x === from) return true;
-          if (seen.has(x)) continue;
-          seen.add(x);
-          for (const e of edges) if (e.from === x) stack.push(e.to);
-        }
-        return false;
+      /** With a `group`, part of the same step as the edit before it. */
+      function connect(from, fromPort, to, toPort, group) {
+        const { edges, problem, types } = linked(store.get(), { from, fromPort, to, toPort });
+        if (problem) toast(tf(t, problem, types));
+        if (!edges) return false;
+        history.edit((d) => ({ ...d, edges }), group);
+        return true;
       }
 
-      function connect(from, fromPort, to, toPort) {
-        const d = store.get();
-        const a = d.notes.find((n) => n.id === from);
-        const b = d.notes.find((n) => n.id === to);
-        if (!a || !b || a.id === b.id) return false;
-        const out = outputsOf(a).find((p) => p.id === fromPort);
-        const inp = inputsOf(b).find((p) => p.id === toPort);
-        if (!out || !inp) return false;
-        if (!compatible(out.type, inp.type)) { toast(tf(t, 'badLink', { from: out.type, to: inp.type })); return false; }
-        if (wouldLoop(from, to)) { toast(t('loopLink')); return false; }
-        store.set((s) => {
-          let edges = s.edges.filter((e) => !(e.from === from && e.fromPort === fromPort && e.to === to && e.toPort === toPort));
-          if (!inp.multi) edges = edges.filter((e) => !(e.to === to && e.toPort === toPort));
-          return { ...s, edges: [...edges, { id: uid(), from, fromPort, to, toPort }] };
-        });
-        return true;
+      /** Undo or redo one step. Returns which nodes it concerned, or null when there was nothing to do. */
+      function travel(go, only) {
+        const made = go(only);
+        if (!made) return null;
+        for (const id of made.back) {
+          if (!find(id).resume) continue;
+          update(id, { resume: undefined });
+          if (!current) resumeJob(id);
+        }
+        return made;
       }
 
       /** After loading: whatever was under way is over, except videos, which are picked up again. */
@@ -1760,7 +1987,7 @@ window.__ModuleLoader__.load({
       }
 
       return {
-        update, setParams, loadModels, defaultModel, rememberModel, listFor, uploadFile, runAll, runChanged, runNode, askAll, askChanged, askNode, askAgain, answer, confirm, stop, dispose, connect, toast,
+        update, edit, setParams, history, undo: (only) => travel(history.undo, only), redo: (only) => travel(history.redo, only), loadModels, defaultModel, rememberModel, listFor, uploadFile, runAll, runChanged, runNode, askAll, askChanged, askNode, askAgain, answer, confirm, stop, dispose, connect, toast,
         resumeJob, stopWaiting, discardJob, resolveReview, resolveDecision, costOf,
         runState, recover, isRunning: () => !!current,
       };
@@ -1790,7 +2017,7 @@ window.__ModuleLoader__.load({
         h('span', { className: 'dic-label' }, t('param.' + spec.key)),
         h('select', {
           className: 'dic-select', value, title: value,
-          onChange: (e) => { engine.rememberModel(list, e.target.value); engine.setParams(node.id, { [spec.key]: e.target.value }); },
+          onChange: (e) => { engine.setParams(node.id, { [spec.key]: e.target.value }); engine.rememberModel(list, e.target.value); },
         },
         known || !value ? null : h('option', { value }, value),
         [...groups.entries()].map(([provider, ms]) => h('optgroup', { key: provider, label: provider },
@@ -2125,7 +2352,7 @@ window.__ModuleLoader__.load({
     }
 
     function ModuleNode(props) {
-      const { node, t, selected, models, engine, connected, running, stand } = props;
+      const { node, t, selected, alone, models, engine, connected, running, stand } = props;
       const type = typeOf(node);
       const mod = modOf(node);
       const ins = inputsOf(node);
@@ -2136,9 +2363,10 @@ window.__ModuleLoader__.load({
       return h('div', {
         className: `dic-node dic-mod st-${st}` + (selected ? ' dic-sel' : ''),
         style: { left: node.x, top: node.y, width: node.w, height: node.h, zIndex: node.z || 1 },
+        'data-id': node.id,
         onPointerDown: (e) => props.onPointerDownBody(e, node),
       },
-      selected ? h('div', { className: 'dic-node-bar', onPointerDown: (e) => e.stopPropagation() },
+      alone ? h('div', { className: 'dic-node-bar', onPointerDown: (e) => e.stopPropagation() },
         h('button', { type: 'button', className: 'dic-icon-btn dic-danger', title: t('deleteNode'), 'aria-label': t('deleteNode'), onClick: () => props.onDelete(node.id) }, ICONS.trash(15))) : null,
       h('div', { className: 'dic-head' },
         h('span', { className: 'dic-head-icon', style: { background: mod.color } }, iconFor(type)(13)),
@@ -2165,26 +2393,27 @@ window.__ModuleLoader__.load({
     }
 
     function NoteNode(props) {
-      const { node, t, selected, editing, connected } = props;
+      const { node, t, selected, alone, editing, connected } = props;
       const port = outputsOf(node)[0];
       return h('div', {
         className: 'dic-node dic-note' + (selected ? ' dic-sel' : ''),
         style: { left: node.x, top: node.y, width: node.w, height: node.h, background: node.color, zIndex: node.z || 1 },
+        'data-id': node.id,
         onPointerDown: (e) => props.onPointerDownBody(e, node),
         onDoubleClick: (e) => { e.stopPropagation(); props.onEdit(node.id); },
       },
-      selected && !editing ? h('div', { className: 'dic-node-bar', onPointerDown: (e) => e.stopPropagation(), onDoubleClick: (e) => e.stopPropagation() },
+      alone && !editing ? h('div', { className: 'dic-node-bar', onPointerDown: (e) => e.stopPropagation(), onDoubleClick: (e) => e.stopPropagation() },
         COLORS.map((c) => h('button', {
           key: c, type: 'button', className: 'dic-swatch' + (c === node.color ? ' dic-on' : ''),
           style: { background: c }, title: t('color'), 'aria-label': t('color') + ' ' + c,
-          onClick: () => props.engine.update(node.id, { color: c }),
+          onClick: () => props.engine.edit(node.id, { color: c }),
         })),
         h('span', { className: 'dic-sep' }),
         h('button', { type: 'button', className: 'dic-icon-btn dic-danger', title: t('deleteNode'), 'aria-label': t('deleteNode'), onClick: () => props.onDelete(node.id) }, ICONS.trash(15))) : null,
       editing
         ? h('textarea', {
           className: 'dic-textarea', autoFocus: true, value: node.text || '',
-          onChange: (e) => props.engine.update(node.id, { text: e.target.value }),
+          onChange: (e) => props.engine.edit(node.id, { text: e.target.value }, `${node.id}:text`),
           onBlur: props.onEndEdit,
           onPointerDown: (e) => e.stopPropagation(),
           onKeyDown: (e) => { e.stopPropagation(); if (e.key === 'Escape') e.currentTarget.blur(); },
@@ -2197,7 +2426,12 @@ window.__ModuleLoader__.load({
 
     // ------------------------------------------------------------ page
 
-    const INTERACTIVE = 'textarea,select,input,button,video,audio,a,.dic-out,.dic-node-bar,.dic-dot,.dic-body';
+    const CONTROLS = 'textarea,select,input,button,video,audio,a,.dic-node-bar,.dic-dot';
+    const INTERACTIVE = `${CONTROLS},.dic-out,.dic-body`;
+    const NOTHING = { ids: [], edge: null };
+    const DRAG_START = 3; // pixels; less than this is a click
+    const IS_MAC = typeof navigator !== 'undefined' && /Mac|iP(hone|ad|od)/.test(navigator.platform || '');
+    const keyHint = (key) => (IS_MAC ? key.replace('Shift+', '⇧').replace('Mod+', '⌘') : key.replace('Mod+', 'Ctrl+'));
 
     function ModuleMenu({ style, t, onPick }) {
       const stop = (e) => e.stopPropagation();
@@ -2219,10 +2453,11 @@ window.__ModuleLoader__.load({
       const runState = useSyncExternalStore(engine.runState.subscribe, () => engine.runState.get());
       const ask = useSyncExternalStore(engine.confirm.subscribe, () => engine.confirm.get());
       const setDoc = store.set.bind(store);
-      const [selected, setSelected] = useState(null);
+      const [selection, setSelection] = useState(NOTHING);
       const [editing, setEditing] = useState(null);
       const [linkDraft, setLinkDraft] = useState(null);
       const [panning, setPanning] = useState(false);
+      const [box, setBox] = useState(null);
       const [menu, setMenu] = useState(null);
       const rootRef = useRef(null);
       const dragRef = useRef(null);
@@ -2276,14 +2511,82 @@ window.__ModuleLoader__.load({
 
       const topZ = () => store.get().notes.reduce((m, n) => Math.max(m, n.z || 1), 0);
 
-      const deleteNode = (id) => {
-        setDoc((d) => ({ ...d, notes: d.notes.filter((n) => n.id !== id), edges: d.edges.filter((e) => e.from !== id && e.to !== id) }));
-        setSelected(null);
-        setEditing(null);
+      const selected = selection.ids.filter((id) => doc.notes.some((n) => n.id === id));
+      const select = (ids) => setSelection({ ids, edge: null });
+      const capture = (e) => { try { rootRef.current.setPointerCapture(e.pointerId); } catch (_) { /* pointer gone */ } };
+      /** Keyboard focus to the canvas. Text marked inside a node is let go, or it would be what ⌘C copies. */
+      const focusRoot = () => {
+        if (!rootRef.current) return;
+        rootRef.current.focus({ preventScroll: true });
+        const marked = window.getSelection();
+        if (marked && !marked.isCollapsed) marked.removeAllRanges();
       };
-      const deleteEdge = (id) => {
-        setDoc((d) => ({ ...d, edges: d.edges.filter((e) => e.id !== id) }));
-        setSelected(null);
+
+      const removeNodes = (ids) => {
+        engine.history.edit((d) => ({ ...d, notes: d.notes.filter((n) => !ids.includes(n.id)), edges: d.edges.filter((e) => !ids.includes(e.from) && !ids.includes(e.to)) }));
+        setSelection(NOTHING);
+        setEditing(null);
+        focusRoot(); // the button that was clicked is gone, and undo needs the keyboard here
+      };
+      const removeEdge = (id) => {
+        engine.history.edit((d) => ({ ...d, edges: d.edges.filter((e) => e.id !== id) }));
+        setSelection(NOTHING);
+      };
+
+      /** What is in view, in canvas coordinates. */
+      const viewport = () => {
+        const el = rootRef.current;
+        const v = store.get().view;
+        return { left: -v.x / v.scale, top: -v.y / v.scale, right: (el.clientWidth - v.x) / v.scale, bottom: (el.clientHeight - v.y) / v.scale };
+      };
+      /** Add copied nodes next to the originals, or in the middle of the view when those are elsewhere. */
+      const insert = (copied) => {
+        const { notes } = store.get();
+        const from = boundsOf(copied.notes);
+        const view = viewport();
+        let [dx, dy] = [32, 32];
+        if (!touches({ left: from.left + dx, top: from.top + dy, right: from.right + dx, bottom: from.bottom + dy }, view)) {
+          dx = Math.round((view.left + view.right - from.left - from.right) / 2);
+          dy = Math.round((view.top + view.bottom - from.top - from.bottom) / 2);
+        }
+        const [first] = copied.notes;
+        while (notes.some((n) => n.x === first.x + dx && n.y === first.y + dy)) { dx += 32; dy += 32; }
+        const z = topZ() + 1;
+        const added = copied.notes.map((n, i) => ({ ...n, x: n.x + dx, y: n.y + dy, z: z + i }));
+        engine.history.edit((d) => ({ ...d, notes: [...d.notes, ...added], edges: [...d.edges, ...copied.edges] }));
+        setEditing(null);
+        select(added.map((n) => n.id));
+        focusRoot();
+      };
+      const duplicate = (ids) => { const copied = readNodes(copyNodes(store.get(), ids)); if (copied) insert(copied); };
+
+      /** Undo or redo. From a text field only that node's own text and settings are concerned. */
+      const travel = (go, field) => {
+        const before = field && field.value;
+        const made = go(field ? (field.closest('.dic-node') || { dataset: {} }).dataset.id || 'none' : undefined);
+        if (!made) return;
+        setMenu(null);
+        if (field) {
+          // The caret stays where the text changed instead of jumping to the end.
+          setTimeout(() => {
+            const now = field.value;
+            if (!field.isConnected || now === before || !/^(textarea|text)$/.test(field.type)) return;
+            let same = 0;
+            while (same < Math.min(now.length, before.length) && now[now.length - 1 - same] === before[before.length - 1 - same]) same += 1;
+            field.setSelectionRange(now.length - same, now.length - same);
+          }, 0);
+          return;
+        }
+        setEditing(null);
+        select(made.ids);
+        focusRoot();
+        const notes = store.get().notes.filter((n) => (made.ids.length ? made.ids : made.near).includes(n.id));
+        if (!notes.length) return;
+        const view = viewport();
+        if (notes.some((n) => touches(boundsOf([n]), view))) return;
+        const at = boundsOf(notes);
+        const el = rootRef.current;
+        setDoc((d) => ({ ...d, view: { ...d.view, x: el.clientWidth / 2 - ((at.left + at.right) / 2) * d.view.scale, y: el.clientHeight / 2 - ((at.top + at.bottom) / 2) * d.view.scale } }));
       };
 
       const addNodeAt = (type, wx, wy) => {
@@ -2294,10 +2597,11 @@ window.__ModuleLoader__.load({
           const modelSpec = (MODULES[type].params || []).find((s) => s.kind === 'model');
           if (modelSpec) node.params.model = engine.defaultModel(engine.listFor(modelSpec, node.params));
         }
-        setDoc((d) => ({ ...d, notes: [...d.notes, node] }));
-        setSelected({ kind: 'node', id: node.id });
+        engine.history.edit((d) => ({ ...d, notes: [...d.notes, node] }));
+        select([node.id]);
         setEditing(type === 'note' ? node.id : null);
         setMenu(null);
+        focusRoot();
       };
       const addNodeCenter = (type) => {
         const el = rootRef.current;
@@ -2319,17 +2623,18 @@ window.__ModuleLoader__.load({
         setDoc((d) => ({ ...d, view: { scale: s, x: el.clientWidth / 2 - ((minX + maxX) / 2) * s, y: el.clientHeight / 2 - ((minY + maxY) / 2) * s } }));
       };
 
-      const capture = (e) => { try { rootRef.current.setPointerCapture(e.pointerId); } catch (_) { /* pointer gone */ } };
-      const focusRoot = () => rootRef.current && rootRef.current.focus({ preventScroll: true });
-
       const onRootPointerDown = (e) => {
-        if (e.button === 1 || (e.button === 0 && e.target === rootRef.current)) {
-          if (e.button === 0) { setSelected(null); setEditing(null); setMenu(null); }
+        const empty = e.target === rootRef.current || (e.shiftKey && e.target instanceof Element && !!e.target.closest('.dic-edges'));
+        if (e.button === 1 || (e.button === 0 && empty)) {
+          const boxing = e.button === 0 && e.shiftKey;
+          if (e.button === 0) { if (!boxing) setSelection(NOTHING); setEditing(null); setMenu(null); }
           focusRoot();
           e.preventDefault();
           const v = store.get().view;
-          dragRef.current = { type: 'pan', sx: e.clientX, sy: e.clientY, ox: v.x, oy: v.y };
-          setPanning(true);
+          dragRef.current = boxing
+            ? { type: 'box', sx: e.clientX, sy: e.clientY, start: toWorld(e.clientX, e.clientY), kept: selected }
+            : { type: 'pan', sx: e.clientX, sy: e.clientY, ox: v.x, oy: v.y };
+          if (!boxing) setPanning(true);
           capture(e);
         }
       };
@@ -2339,19 +2644,27 @@ window.__ModuleLoader__.load({
         e.stopPropagation();
         setMenu(null);
         if (editing === node.id) return;
+        const on = (what) => e.target instanceof Element && !!e.target.closest(what);
+        const adding = e.shiftKey && !on(CONTROLS);
         if (editing) setEditing(null);
-        setSelected({ kind: 'node', id: node.id });
+        const had = selected.includes(node.id);
+        const ids = had && (adding || !on(INTERACTIVE)) ? selected : adding ? [...selected, node.id] : [node.id];
+        select(ids);
         if ((node.z || 1) < topZ()) engine.update(node.id, { z: topZ() + 1 });
-        if (e.target instanceof Element && e.target.closest(INTERACTIVE)) return;
+        if (!adding && on(INTERACTIVE)) return;
         focusRoot();
-        dragRef.current = { type: 'move', id: node.id, start: toWorld(e.clientX, e.clientY), ox: node.x, oy: node.y };
+        // Which nodes stay selected when this turns out to be a click: with Shift the node is taken out again, without it only the node is left.
+        const clicked = !had ? null : adding ? ids.filter((id) => id !== node.id) : [node.id];
+        const at = new Map(store.get().notes.filter((n) => ids.includes(n.id)).map((n) => [n.id, n]));
+        dragRef.current = { type: 'move', sx: e.clientX, sy: e.clientY, at, clicked, start: toWorld(e.clientX, e.clientY) };
         capture(e);
       };
       const onResizePointerDown = (e, node) => {
         if (e.button !== 0) return;
         e.stopPropagation();
-        setSelected({ kind: 'node', id: node.id });
-        dragRef.current = { type: 'resize', id: node.id, start: toWorld(e.clientX, e.clientY), ow: node.w, oh: node.h };
+        select([node.id]);
+        focusRoot();
+        dragRef.current = { type: 'resize', id: node.id, sx: e.clientX, sy: e.clientY, start: toWorld(e.clientX, e.clientY), ow: node.w, oh: node.h };
         capture(e);
       };
 
@@ -2361,21 +2674,20 @@ window.__ModuleLoader__.load({
         e.stopPropagation();
         e.preventDefault();
         setMenu(null);
+        focusRoot();
         let from = { id: node.id, port: port.id, index, type: port.type };
+        let picked = null;
         if (side === 'in') {
           const d = store.get();
-          const edge = [...d.edges].reverse().find((x) => x.to === node.id && x.toPort === port.id);
-          if (!edge) return;
-          const src = d.notes.find((n) => n.id === edge.from);
+          picked = [...d.edges].reverse().find((x) => x.to === node.id && x.toPort === port.id);
+          if (!picked) return;
+          const src = d.notes.find((n) => n.id === picked.from);
           const outs = src ? outputsOf(src) : [];
-          const idx = outs.findIndex((p) => p.id === edge.fromPort);
+          const idx = outs.findIndex((p) => p.id === picked.fromPort);
           if (!src || idx < 0) return;
-          from = { id: src.id, port: edge.fromPort, index: idx, type: outs[idx].type };
-          setDoc((s) => ({ ...s, edges: s.edges.filter((x) => x.id !== edge.id) }));
+          from = { id: src.id, port: picked.fromPort, index: idx, type: outs[idx].type };
         }
-        const p = toWorld(e.clientX, e.clientY);
-        dragRef.current = { type: 'link', from };
-        setLinkDraft({ from, x: p.x, y: p.y });
+        dragRef.current = { type: 'link', from, picked, sx: e.clientX, sy: e.clientY };
         capture(e);
       };
 
@@ -2388,13 +2700,24 @@ window.__ModuleLoader__.load({
           setDoc((d) => ({ ...d, view: { ...d.view, x, y } }));
           return;
         }
+        if (!drag.moved) {
+          if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < DRAG_START) return;
+          drag.moved = true;
+          if (drag.picked) engine.history.edit((d) => ({ ...d, edges: d.edges.filter((x) => x.id !== drag.picked.id) }), drag);
+        }
         const p = toWorld(e.clientX, e.clientY);
+        // The drag itself is the group, so however long it takes it is undone as one step.
         if (drag.type === 'move') {
-          engine.update(drag.id, { x: Math.round(drag.ox + p.x - drag.start.x), y: Math.round(drag.oy + p.y - drag.start.y) });
+          const [dx, dy] = [p.x - drag.start.x, p.y - drag.start.y];
+          engine.history.edit((d) => ({ ...d, notes: d.notes.map((n) => { const o = drag.at.get(n.id); return o ? { ...n, x: Math.round(o.x + dx), y: Math.round(o.y + dy) } : n; }) }), drag);
         } else if (drag.type === 'resize') {
-          engine.update(drag.id, { w: Math.max(200, Math.round(drag.ow + p.x - drag.start.x)), h: Math.max(120, Math.round(drag.oh + p.y - drag.start.y)) });
+          engine.edit(drag.id, { w: Math.max(200, Math.round(drag.ow + p.x - drag.start.x)), h: Math.max(120, Math.round(drag.oh + p.y - drag.start.y)) }, drag);
         } else if (drag.type === 'link') {
           setLinkDraft({ from: drag.from, x: p.x, y: p.y });
+        } else if (drag.type === 'box') {
+          const area = { left: Math.min(p.x, drag.start.x), top: Math.min(p.y, drag.start.y), right: Math.max(p.x, drag.start.x), bottom: Math.max(p.y, drag.start.y) };
+          setBox(area);
+          select([...new Set([...drag.kept, ...store.get().notes.filter((n) => touches(boundsOf([n]), area)).map((n) => n.id)])]);
         }
       };
 
@@ -2402,7 +2725,9 @@ window.__ModuleLoader__.load({
         const drag = dragRef.current;
         dragRef.current = null;
         setPanning(false);
-        if (!drag || drag.type !== 'link') return;
+        setBox(null);
+        if (drag && drag.type === 'move' && !drag.moved && drag.clicked) select(drag.clicked);
+        if (!drag || drag.type !== 'link' || !drag.moved) return;
         setLinkDraft(null);
         const p = toWorld(e.clientX, e.clientY);
         const notes = store.get().notes;
@@ -2428,11 +2753,14 @@ window.__ModuleLoader__.load({
             else if (inputsOf(target).length) engine.toast(tf(t, 'badLink', { from: drag.from.type, to: inputsOf(target).map((x) => x.type).join('/') }));
           }
         }
-        if (best) engine.connect(drag.from.id, drag.from.port, best.node.id, best.port.id);
+        if (!best) return;
+        const { picked } = drag;
+        if (picked && picked.to === best.node.id && picked.toPort === best.port.id) engine.history.cancel(drag); // put back where it was
+        else engine.connect(drag.from.id, drag.from.port, best.node.id, best.port.id, drag);
       };
 
       const onDoubleClick = (e) => {
-        if (e.target !== rootRef.current) return;
+        if (e.target !== rootRef.current || e.shiftKey) return;
         const r = rootRef.current.getBoundingClientRect();
         const p = toWorld(e.clientX, e.clientY);
         setMenu({ sx: Math.max(8, Math.min(e.clientX - r.left, r.width - 450)), sy: Math.max(8, Math.min(e.clientY - r.top, r.height - 360)), wx: p.x, wy: p.y });
@@ -2443,17 +2771,72 @@ window.__ModuleLoader__.load({
         if (e.target instanceof Element && e.target.closest('textarea,select,input')) return;
         if (e.target instanceof Element && e.key !== 'Escape' && e.target.closest('.dic-menu')) return; // the menu item has the key
         if (e.target instanceof Element && e.key === 'Enter' && e.target.closest('button')) return;
-        if ((e.key === 'Delete' || e.key === 'Backspace') && selected) {
+        if ((e.key === 'Delete' || e.key === 'Backspace') && (selected.length || selection.edge)) {
           e.preventDefault();
-          if (selected.kind === 'node') deleteNode(selected.id); else deleteEdge(selected.id);
+          if (selected.length) removeNodes(selected); else removeEdge(selection.edge);
         } else if (e.key === 'Escape') {
-          setSelected(null);
+          setSelection(NOTHING);
           setMenu(null);
-        } else if (e.key === 'Enter' && selected && selected.kind === 'node') {
-          const node = store.get().notes.find((n) => n.id === selected.id);
-          if (node && typeOf(node) === 'note') { e.preventDefault(); setEditing(selected.id); }
+        } else if (e.key === 'Enter' && selected.length === 1) {
+          const node = store.get().notes.find((n) => n.id === selected[0]);
+          if (node && typeOf(node) === 'note') { e.preventDefault(); setEditing(node.id); }
         }
       };
+
+      // Shortcuts are heard on the document: after a button or a field goes away the focus is on the page, and the copy events of the browser start there.
+      const keysRef = useRef(null);
+      keysRef.current = {
+        /** The element that has the keyboard, when that is this canvas or nothing in particular. */
+        target() {
+          const el = document.activeElement;
+          const root = rootRef.current;
+          if (!root || ask || !root.getClientRects().length) return null;
+          return !el || el === document.body ? root : root.contains(el) ? el : null;
+        },
+        down(e) {
+          if (!(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing) return;
+          const el = this.target();
+          if (!el) return;
+          const field = el.matches('textarea,input') ? el : null;
+          const key = e.key.toLowerCase();
+          const does = key === 'z' ? () => travel(e.shiftKey ? engine.redo : engine.undo, field)
+            : key === 'y' && !IS_MAC && !e.shiftKey ? () => travel(engine.redo, field)
+              : field || e.shiftKey ? null
+                : key === 'd' ? () => { if (!e.repeat && selected.length) duplicate(selected); }
+                  : key === 'a' ? () => select(store.get().notes.map((n) => n.id)) : null;
+          if (!does) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (!dragRef.current) does();
+        },
+        clip(e) {
+          const el = this.target();
+          if (!el || el.matches('textarea,input') || dragRef.current) return;
+          if (e.type === 'paste') {
+            const copied = readNodes(e.clipboardData.getData('text/plain'));
+            if (!copied) return;
+            e.preventDefault();
+            insert(copied);
+            return;
+          }
+          const marked = window.getSelection();
+          if (!selected.length || (marked && !marked.isCollapsed)) return;
+          e.clipboardData.setData('text/plain', JSON.stringify(copyNodes(store.get(), selected)));
+          e.preventDefault();
+          engine.toast(tf(t, 'copiedN', { n: selected.length }));
+          if (e.type === 'cut') removeNodes(selected);
+        },
+      };
+      useEffect(() => {
+        const down = (e) => keysRef.current.down(e);
+        const clip = (e) => keysRef.current.clip(e);
+        document.addEventListener('keydown', down, true);
+        for (const type of ['copy', 'cut', 'paste']) document.addEventListener(type, clip);
+        return () => {
+          document.removeEventListener('keydown', down, true);
+          for (const type of ['copy', 'cut', 'paste']) document.removeEventListener(type, clip);
+        };
+      }, []);
 
       const zoomBy = (factor) => {
         const el = rootRef.current;
@@ -2479,14 +2862,14 @@ window.__ModuleLoader__.load({
         const ii = inputsOf(b).findIndex((p) => p.id === ed.toPort);
         if (oi < 0 || ii < 0) return null;
         const d = curve(outPortPos(a, oi), inPortPos(b, ii));
-        const sel = selected && selected.kind === 'edge' && selected.id === ed.id;
+        const sel = selection.edge === ed.id;
         const value = a.outputs && a.outputs[ed.fromPort];
         const off = isSkip(value);
         const live = a.status === 'running' || b.status === 'running';
         return h('g', { key: ed.id },
           h('path', {
             className: 'dic-edge-hit', d,
-            onPointerDown: (e) => { if (e.button !== 0) return; e.stopPropagation(); focusRoot(); setEditing(null); setMenu(null); setSelected({ kind: 'edge', id: ed.id }); },
+            onPointerDown: (e) => { if (e.button !== 0 || e.shiftKey) return; e.stopPropagation(); focusRoot(); setEditing(null); setMenu(null); setSelection({ ids: [], edge: ed.id }); },
           }),
           h('path', { className: 'dic-edge' + (sel ? ' dic-sel' : '') + (off ? ' dic-off' : '') + (live && !off ? ' dic-live' : ''), d, stroke: TYPE_COLORS[outs[oi].type] }));
       });
@@ -2505,13 +2888,16 @@ window.__ModuleLoader__.load({
         onPointerDownBody: onNodePointerDown,
         onPointerDownResize: onResizePointerDown,
         onPortDown,
-        onDelete: deleteNode,
-        onEdit: (id) => { setSelected({ kind: 'node', id }); setEditing(id); },
+        onDelete: (id) => removeNodes([id]),
+        onEdit: (id) => { select([id]); setEditing(id); },
         onEndEdit: () => setEditing(null),
       };
 
       const stands = standing(doc);
       const todo = summary(doc);
+      const steps = engine.history.can();
+      const inView = (at, min, side, size) => Math.round(Math.max(min, Math.min(at, (rootRef.current ? rootRef.current[side] : 0) - size)));
+      const many = selected.length > 1 && !box ? boundsOf(notes.filter((n) => selected.includes(n.id))) : null;
 
       return h('div', {
         ref: rootRef,
@@ -2530,14 +2916,21 @@ window.__ModuleLoader__.load({
         onPointerCancel: onPointerUp,
         onDoubleClick,
         onKeyDown,
+        onMouseDown: (e) => { if (e.shiftKey && !e.target.closest('textarea,input,select')) e.preventDefault(); }, // Shift selects nodes here, not text
       },
       h('div', { className: 'dic-world', style: { transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` } },
         h('svg', { className: 'dic-edges' }, edgeEls, draftEl),
         notes.map((node) => h(typeOf(node) === 'note' ? NoteNode : ModuleNode, {
           key: node.id, node, ...common, stand: stands.get(node.id).state,
-          selected: !!selected && selected.kind === 'node' && selected.id === node.id,
+          selected: selected.includes(node.id), alone: selected.length === 1 && selected[0] === node.id,
           editing: editing === node.id,
-        }))),
+        })),
+        box ? h('div', { className: 'dic-box', style: { left: box.left, top: box.top, width: box.right - box.left, height: box.bottom - box.top, borderWidth: 1 / view.scale, zIndex: topZ() + 1 } }) : null),
+      // Not part of the canvas, so that it keeps its size and never ends up behind the toolbar or out of view.
+      many ? h('div', { className: 'dic-node-bar dic-many', style: { left: inView(view.x + many.left * view.scale, 12, 'clientWidth', 190), top: inView(view.y + many.top * view.scale - 42, 58, 'clientHeight', 70) }, onPointerDown: stopBubble, onDoubleClick: stopBubble },
+        h('span', null, tf(t, 'selectedN', { n: selected.length })),
+        h('button', { type: 'button', className: 'dic-icon-btn', title: `${t('duplicateNodes')} ${keyHint('Mod+D')}`, 'aria-label': t('duplicateNodes'), onClick: () => duplicate(selected) }, ICONS.copy(15)),
+        h('button', { type: 'button', className: 'dic-icon-btn dic-danger', title: t('deleteNode'), 'aria-label': t('deleteNode'), onClick: () => removeNodes(selected) }, ICONS.trash(15))) : null,
       menu && menu.run && !running ? h('div', { className: 'dic-menu dic-menu-run', role: 'menu', style: { left: 12, top: 56 }, onPointerDown: stopBubble, onDoubleClick: stopBubble, onWheel: stopBubble },
         h('button', {
           type: 'button', role: 'menuitem', className: 'dic-menu-item', autoFocus: true,
@@ -2561,6 +2954,9 @@ window.__ModuleLoader__.load({
             onClick: () => setMenu(menu && menu.run ? null : { run: true }),
           }, ICONS.down(13))),
         h('button', { type: 'button', className: 'dic-btn', 'aria-haspopup': 'menu', onClick: () => setMenu(menu && !menu.run && menu.wx == null ? null : { sx: 12, sy: 56 }) }, ICONS.plus(15), t('addModule')),
+        h('span', { className: 'dic-sep' }),
+        h('button', { type: 'button', className: 'dic-btn', disabled: !steps.undo, onClick: () => travel(engine.undo), title: `${t('undo')} ${keyHint('Mod+Z')}`, 'aria-label': t('undo') }, ICONS.undo(15)),
+        h('button', { type: 'button', className: 'dic-btn', disabled: !steps.redo, onClick: () => travel(engine.redo), title: `${t('redo')} ${keyHint('Shift+Mod+Z')}`, 'aria-label': t('redo') }, ICONS.redo(15)),
         h('span', { className: 'dic-sep' }),
         h('button', { type: 'button', className: 'dic-btn', onClick: () => zoomBy(1 / 1.2), title: t('zoomOut'), 'aria-label': t('zoomOut') }, ICONS.minus(15)),
         h('button', { type: 'button', className: 'dic-btn dic-zoom', onClick: () => zoomBy(1 / store.get().view.scale), title: t('resetZoom') }, `${Math.round(view.scale * 100)}%`),
@@ -2617,7 +3013,11 @@ window.__ModuleLoader__.load({
         return { ...l, boards };
       });
 
+      const trash = createStore(() => []);
+      const loadTrash = async () => { try { trash.set((await boardApi('/trash')).boards || []); } catch (_) { /* the library itself reports a lost connection */ } };
+
       async function refresh() {
+        loadTrash();
         try {
           const j = await boardApi('/boards');
           library.set({ status: 'ready', boards: j.boards || [], dir: j.dir || '' });
@@ -2773,7 +3173,7 @@ window.__ModuleLoader__.load({
       }
 
       return {
-        tabs, library, running, instance, start, refresh, open, close, create,
+        tabs, library, trash, running, instance, start, refresh, open, close, create,
         select(id) { tabs.set((s) => ({ ...s, active: id })); saveTabs(); },
         async rename(id, name) {
           const clean = String(name || '').trim().slice(0, 80);
@@ -2794,6 +3194,14 @@ window.__ModuleLoader__.load({
           running.set((m) => { if (!(id in m)) return m; const n = { ...m }; delete n[id]; return n; });
           library.set((l) => ({ ...l, boards: l.boards.filter((b) => b.id !== id) }));
           await boardApi(`/boards/${id}/delete`, {});
+          await loadTrash();
+        },
+        /** Bring a deleted canvas back and open it. */
+        async restore(file, name) {
+          const { meta } = await boardApi('/trash/restore', { file, name });
+          setMeta(meta);
+          open(meta.id);
+          await loadTrash();
         },
         async exportBoard(id) {
           const meta = library.get().boards.find((b) => b.id === id);
@@ -2827,7 +3235,6 @@ window.__ModuleLoader__.load({
     }
 
     const iconBtn = (title, onClick, icon, extra) => h('button', Object.assign({ type: 'button', className: 'dic-tab-mini', title, 'aria-label': title, onClick }, extra), icon);
-    const ICON_DUP = (s) => svgIcon(s, [h('rect', { key: 'a', x: 8, y: 8, width: 12, height: 12, rx: 2 }), h('path', { key: 'b', d: 'M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3' })]);
     const ICON_X = (s) => svgIcon(s, [h('path', { key: 'a', d: 'M6 6l12 12M18 6L6 18' })]);
     const ICON_EXPORT = (s) => svgIcon(s, [h('path', { key: 'a', d: 'M12 15V3M7 8l5-5 5 5M5 14v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5' })]);
     const ICON_EDIT = (s) => svgIcon(s, [h('path', { key: 'a', d: 'M4 20h4L19 9l-4-4L4 16z' })]);
@@ -2888,13 +3295,15 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dic-meta' }, [relTime(board.updatedAt, t), tf(t, 'nodeCount', { n: board.nodes || 0 })].filter(Boolean).join(' · '))),
       h('div', { className: 'dic-lib-actions', onClick: (e) => e.stopPropagation() },
         iconBtn(t('rename'), () => setEditing(true), ICON_EDIT(13)),
-        iconBtn(t('duplicateBoard'), act(() => boards.duplicate(board.id)), ICON_DUP(13), { disabled: busy }),
+        iconBtn(t('duplicateBoard'), act(() => boards.duplicate(board.id)), ICONS.copy(13), { disabled: busy }),
         iconBtn(t('exportBoard'), act(() => boards.exportBoard(board.id)), ICON_EXPORT(13), { disabled: busy }),
         iconBtn(t('deleteBoard'), () => setConfirming(true), ICONS.trash(13))));
     }
 
     function Library({ t, boards, tabsState, running, onClose }) {
       const lib = useSyncExternalStore(boards.library.subscribe, () => boards.library.get());
+      const trash = useSyncExternalStore(boards.trash.subscribe, () => boards.trash.get());
+      const [trashOpen, setTrashOpen] = useState(false);
       const [query, setQuery] = useState('');
       const [error, setError] = useState(null);
       const fileRef = useRef(null);
@@ -2926,6 +3335,13 @@ window.__ModuleLoader__.load({
             key: b.id, board: b, t, boards, running: !!running[b.id], isOpen: tabsState.open.includes(b.id),
             onOpen: (id) => { boards.open(id); onClose(); },
           }))),
+        trash.length ? h('div', { className: 'dic-lib-trash' },
+          h('button', { type: 'button', className: 'dic-tab-lib', 'aria-expanded': trashOpen, onClick: () => setTrashOpen(!trashOpen) }, ICONS.trash(13), tf(t, 'trashN', { n: trash.length })),
+          trashOpen ? h('div', { className: 'dic-lib-list' }, trash.map((b) => h('div', { key: b.file, className: 'dic-lib-row' },
+            h('div', { className: 'dic-lib-main' },
+              h('div', { className: 'dic-lib-name' }, b.name || b.hint || t('unnamedBoard')),
+              h('div', { className: 'dic-meta' }, `${tf(t, 'deletedAt', { when: relTime(b.deletedAt, t) })} · ${tf(t, 'nodeCount', { n: b.nodes || 0 })}`)),
+            h('button', { type: 'button', className: 'dic-ghost', onClick: guard(async () => { await boards.restore(b.file, b.name || t('unnamedBoard')); onClose(); }) }, t('restore'))))) : null) : null,
         lib.dir ? h('div', { className: 'dic-lib-foot', title: lib.dir }, tf(t, 'savedIn', { dir: lib.dir })) : null);
     }
 
@@ -2984,7 +3400,7 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------ plugin
 
     if (typeof window !== 'undefined' && window.__IC_TEST__) {
-      window.__IC_TEST__ = { createEngine, createStore, createBoards, migrate, MODULES, outputsOf, inputsOf, compatible, setLimits, withoutRuns, normalizeDoc, standing, outline, summary, POLL };
+      window.__IC_TEST__ = { createEngine, createStore, createBoards, migrate, MODULES, outputsOf, inputsOf, compatible, setLimits, withoutRuns, normalizeDoc, standing, outline, summary, POLL, HISTORY, copyNodes, readNodes };
     }
 
     return {

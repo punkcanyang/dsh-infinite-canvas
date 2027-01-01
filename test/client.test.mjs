@@ -277,7 +277,7 @@ test('boards: saves stay in order, and a deleted board is not saved again', asyn
   await boards.remove('b1')
   await tick(40)
   assert.deepEqual(saved, ['1', '2'])
-  assert.equal(calls.at(-1).path, '/boards/b1/delete')
+  assert.equal(calls.filter((c) => c.path.startsWith('/boards/')).at(-1).path, '/boards/b1/delete')
 })
 
 const FAIL = { verdict: 'fail', pass: false, score: 10, passScore: 70, criteria: [{ text: 'a', score: 1, weight: 1 }], mustFailed: [], unrated: [], frames: [] }
@@ -1028,6 +1028,241 @@ test('random canvases: no more videos than announced, and an unchanged second ru
     }
   }
 })
+
+// ------------------------------------------------------------ undo, copies
+
+const VIDEO_JOB = (o = {}) => (p) => (p === '/video' ? json({ id: 'job1' }) : p.startsWith('/video/') ? (o.ready === false ? json({ status: 'in_progress' }) : json({ status: 'completed', url: `${MEDIA}1.mp4` })) : json({ images: [`${MEDIA}a.png`] }))
+const drop = (c, ...ids) => c.engine.history.edit((d) => ({ ...d, notes: d.notes.filter((n) => !ids.includes(n.id)), edges: d.edges.filter((e) => !ids.includes(e.from) && !ids.includes(e.to)) }))
+const wait = (ms) => { const now = Date.now; const at = now() + ms; Date.now = () => at; return () => { Date.now = now } }
+
+test('undoing a deletion brings back the node, its result and its links in their old order', async () => {
+  const c = make([{ id: 'a', type: 'note', text: 'A' }, { id: 'b', type: 'note', text: 'B' }, { id: 'i', type: 'image', params: { model: 'm' } }, { id: 'l', type: 'llm', params: { model: 'm', prompt: 'x' } }],
+    [['a', 'text', 'i', 'prompt'], ['b', 'text', 'i', 'prompt'], ['i', 'image', 'l', 'image']], (p) => (p === '/text' ? sse('t') : json({ images: [`${MEDIA}a.png`] })))
+  await c.engine.runAll()
+  const before = c.store.get()
+  drop(c, 'a')
+  assert.notEqual(T.summary(c.store.get()).pending, 0)
+  drop(c, 'i')
+  assert.deepEqual([c.engine.undo().ids, c.engine.undo().ids, c.engine.undo()], [['i'], ['a'], null])
+  assert.deepEqual(c.store.get(), before)
+  const sent = c.calls.length
+  await c.engine.runChanged()
+  assert.equal(c.calls.length, sent)
+  c.engine.redo(); c.engine.redo()
+  assert.deepEqual(c.store.get().notes.map((n) => n.id), ['b', 'l'])
+  assert.equal(c.engine.redo(), null)
+})
+
+test('undo leaves results, jobs, the view and filled-in models alone', async () => {
+  const c = make([{ id: 'n', type: 'note', text: 'one' }, { id: 'i', type: 'image', params: {} }], [['n', 'text', 'i', 'prompt']], VIDEO_JOB())
+  c.engine.edit('n', { text: 'two' })
+  c.engine.edit('i', { x: 50 })
+  await c.engine.runAll()
+  c.store.set((d) => ({ ...d, view: { x: 9, y: 9, scale: 2 } }))
+  const made = c.get('i')
+  c.engine.undo()
+  assert.deepEqual(c.get('i'), { ...made, x: 0 })
+  assert.equal(pendingOf(c), 0)
+  c.engine.undo()
+  assert.equal(c.get('n').text, 'one')
+  assert.deepEqual([c.get('i').outputs, c.get('i').params.model, c.store.get().view.scale], [made.outputs, made.params.model, 2])
+  assert.equal(look(c).i, 'stale')
+  c.engine.redo()
+  assert.equal(look(c).i, 'fresh')
+})
+
+test('typing and dragging are one step each, and steps are limited to 100', () => {
+  const c = make([{ id: 'n', type: 'note', text: '' }, { id: 'm', type: 'note', text: '' }], [], () => json({}))
+  const type = (id, text) => c.engine.edit(id, { text }, `${id}:text`)
+  type('n', 'a'); type('n', 'ab'); type('m', 'x'); type('n', 'abc')
+  assert.equal(c.engine.history.can().undo, 3)
+  let back = wait(5000)
+  type('n', 'abcd')
+  assert.equal(c.engine.history.can().undo, 4)
+  type('n', 'abc') // typed and taken back: nothing left to undo
+  assert.equal(c.engine.history.can().undo, 3)
+  const drag = {}
+  c.engine.edit('n', { x: 5 }, drag)
+  back(); back = wait(60000)
+  c.engine.edit('n', { x: 9 }, drag)
+  back()
+  assert.equal(c.engine.history.can().undo, 4)
+  c.engine.undo()
+  assert.equal(c.get('n').x, 0)
+  c.engine.edit('n', { x: 0 })
+  assert.equal(c.engine.history.can().redo, 1, 'an edit that changes nothing is no step')
+  for (let i = 1; i <= 150; i += 1) c.engine.edit('n', { x: i })
+  let n = 0
+  while (c.engine.undo()) n += 1
+  assert.deepEqual([n, c.get('n').x], [100, 50])
+})
+
+test('a field only undoes its own node', () => {
+  const c = make([{ id: 'n', type: 'note', text: 'a' }, { id: 'i', type: 'image', params: { prompt: 'p' } }], [], () => json({}))
+  c.engine.edit('n', { x: 5 })
+  c.engine.setParams('i', { prompt: 'q' })
+  assert.equal(c.engine.undo('n'), null)
+  assert.ok(c.engine.undo('i'))
+  assert.equal(c.get('i').params.prompt, 'p')
+  assert.equal(c.engine.undo('n'), null, 'moving a node is not typing')
+  assert.ok(c.engine.undo())
+  assert.equal(c.engine.redo('i'), null)
+})
+
+test('undoing a choice of model leads back to the one that was shown, even if that was only the default', async () => {
+  const c = make([{ id: 'i', type: 'image', params: { prompt: 'p' } }], [], VIDEO_JOB())
+  const shown = c.engine.defaultModel('image')
+  c.engine.setParams('i', { model: 'other' }); c.engine.rememberModel('image', 'other')
+  try {
+    c.engine.undo()
+    assert.equal(c.get('i').params.model, shown)
+  } finally { c.engine.rememberModel('image', undefined) }
+})
+
+test('a result that arrives for a deleted node is there when the deletion is undone', async () => {
+  let send
+  const c = make([{ id: 'i', type: 'image', params: { model: 'm', prompt: 'x' } }, { id: 'j', type: 'image', params: { model: 'm', prompt: 'y' } }], [['i', 'image', 'j', 'ref']],
+    () => new Promise((r) => { send = () => r(json({ images: [`${MEDIA}a.png`] })) }))
+  const run = c.engine.runAll()
+  await until(() => send)
+  drop(c, 'i', 'j')
+  send()
+  await run
+  c.engine.undo()
+  assert.deepEqual([c.get('i').status, c.get('i').outputs.image.urls, look(c).i], ['done', [`${MEDIA}a.png`], 'fresh'])
+  assert.equal(c.get('j').status, 'idle', 'its turn came while it was gone')
+  assert.equal(c.engine.history.away.size, 0)
+})
+
+test('a video asked for before its node was deleted is picked up again after undo', async () => {
+  const o = { ready: false }
+  const c = make([{ id: 'v', type: 'video', params: { model: 'm', prompt: 'x' } }], [], VIDEO_JOB(o))
+  const run = c.engine.runAll()
+  await until(() => c.count('/video/job1') > 1)
+  drop(c, 'v')
+  await run
+  assert.equal(c.store.get().notes.length, 0)
+  o.ready = true
+  c.engine.undo()
+  await until(() => c.get('v').status === 'done', 'the video')
+  assert.deepEqual([c.count('/video'), c.get('v').outputs.video.url, c.get('v').job, c.get('v').resume, look(c).v], [1, `${MEDIA}1.mp4`, null, undefined, 'fresh'])
+})
+
+test('redo brings back a pasted node with what it has made since', async () => {
+  const c = make([{ id: 'i', type: 'image', params: { model: 'm', prompt: 'x' } }], [], VIDEO_JOB())
+  const { notes } = T.readNodes(T.copyNodes(c.store.get(), ['i']))
+  c.engine.history.edit((d) => ({ ...d, notes: [...d.notes, ...notes] }))
+  await c.engine.runAll()
+  const made = c.get(notes[0].id)
+  assert.equal(made.status, 'done')
+  c.engine.undo()
+  assert.equal(c.store.get().notes.length, 1)
+  c.engine.redo()
+  assert.deepEqual(c.get(notes[0].id), made)
+})
+
+test('a link put back where it was leaves no trace', () => {
+  const c = make([{ id: 'a', type: 'note', text: 'A' }, { id: 'b', type: 'note', text: 'B' }, { id: 'l', type: 'llm', params: {} }], [['a', 'text', 'l', 'prompt'], ['b', 'text', 'l', 'prompt']], () => json({}))
+  const before = c.store.get()
+  const drag = {}
+  const pick = (g) => c.engine.history.edit((d) => ({ ...d, edges: d.edges.slice(1) }), g)
+  pick(drag); c.engine.history.cancel(drag)
+  assert.deepEqual([c.store.get().edges, c.engine.history.can()], [before.edges, { undo: 0, redo: 0 }])
+  const other = {}
+  pick(other)
+  assert.ok(c.engine.connect('a', 'text', 'l', 'image', other) === false)
+  assert.ok(c.engine.connect('a', 'text', 'l', 'prompt', other))
+  assert.equal(c.engine.history.can().undo, 1)
+  c.engine.undo()
+  assert.deepEqual(c.store.get().edges, before.edges)
+})
+
+test('copies carry settings and inner links, and nothing that came from a run', async () => {
+  const c = make([{ id: 'n', type: 'note', text: 'hi', color: '#a8e6c1', x: 3, y: 4, w: 220, h: 150 }, { id: 'v', type: 'video', params: { model: 'm', prompt: 'x', seconds: '8' }, w: 360, h: 540 }, reviewOf('r')],
+    [['n', 'text', 'v', 'prompt'], ['v', 'video', 'r', 'video']], (p) => (p === '/review' ? json(PASS) : VIDEO_JOB()(p)))
+  await c.engine.runAll()
+  const text = JSON.stringify(T.copyNodes(c.store.get(), ['n', 'v']))
+  for (const word of ['outputs', 'status', 'job', 'ranAt', '"key"', '.mp4']) assert.ok(!text.includes(word), word)
+  const { notes: [n, v], edges } = T.readNodes(text)
+  assert.ok(!['n', 'v', 'r'].includes(n.id) && !['n', 'v', 'r'].includes(v.id) && n.id !== v.id)
+  assert.deepEqual([n.text, n.color, n.x, n.y, v.params, v.status, v.outputs], ['hi', '#a8e6c1', 3, 4, { model: 'm', prompt: 'x', seconds: '8' }, 'idle', {}])
+  assert.deepEqual(edges.map(({ id, ...e }) => e), [{ from: n.id, fromPort: 'text', to: v.id, toPort: 'prompt' }])
+})
+
+test('every setting of every module survives a copy', () => {
+  for (const [type, mod] of Object.entries(T.MODULES)) {
+    const params = Object.fromEntries((mod.params || []).map((p) => [p.key, p.kind === 'toggle' ? false : p.kind === 'number' ? 5 : p.kind === 'upload' ? `${MEDIA}a.png` : 'v']))
+    const [copy] = T.readNodes(T.copyNodes({ notes: [{ id: 'x', type, x: 0, y: 0, w: 300, h: 300, params }], edges: [] }, ['x'])).notes
+    assert.deepEqual(copy.params || {}, params, type)
+  }
+})
+
+test('what is pasted is not trusted', () => {
+  const clip = (notes, edges = []) => T.readNodes(JSON.stringify({ kind: 'dsh-infinite-canvas/nodes', notes, edges }))
+  for (const text of ['', 'hello', '{"kind":"dsh-infinite-canvas/nodes"', '{"kind":"dsh-infinite-canvas/nodes","notes":3}', '[]', 'null', '"dsh-infinite-canvas/nodes"']) assert.equal(T.readNodes(text), null, text)
+  assert.equal(clip([null, 3, { id: 'a', type: 'constructor' }, { id: 'b', type: '__proto__' }, { type: 'note' }]), null)
+  const { notes: [n, i, l] } = clip([
+    { id: 'n', type: 'note', text: { a: 1 }, color: 'url(https://evil.example/x.png)', x: 'calc(1px)', y: 1e99, w: -5, h: null },
+    { id: 'i', type: 'input.image', params: { url: 'https://evil.example/y.png', name: 'y' } },
+    { id: 'l', type: 'llm', status: 'done', key: 'k', ranAt: 5, job: { id: 'job9', rid: 'r' }, feedback: 'f', outputs: { text: { type: 'text', text: 'no' } }, params: { prompt: 'ok', system: { toString: 1 }, extra: 'x' } }])
+  assert.deepEqual([n.text, n.color, n.x, n.y, n.w, n.h], ['', '#ffe08a', 0, 1e6, 200, 150])
+  assert.equal(i.params.url, '')
+  assert.deepEqual([l.params, l.outputs, l.status, l.key, l.job, l.ranAt, l.feedback], [{ prompt: 'ok' }, {}, 'idle', undefined, undefined, undefined, undefined])
+  // Links: unknown ports, wrong types, loops, a second one into a single port.
+  const { notes, edges } = clip(['a', 'b', 'v', 'w', 'r'].map((id) => ({ id, type: id === 'r' ? 'review' : id < 'c' ? 'llm' : 'video' })), [
+    null, { from: 'a', fromPort: 'text', to: 'b', toPort: 'prompt' }, { from: 'b', fromPort: 'text', to: 'a', toPort: 'prompt' }, { from: 'a', fromPort: 'text', to: 'a', toPort: 'prompt' },
+    { from: 'a', fromPort: 'nope', to: 'b', toPort: 'prompt' }, { from: 'a', fromPort: 'text', to: 'r', toPort: 'video' }, { from: 'a', fromPort: 'text', to: 'zz', toPort: 'prompt' },
+    { from: 'v', fromPort: 'video', to: 'r', toPort: 'video' }, { from: 'w', fromPort: 'video', to: 'r', toPort: 'video' }])
+  const name = Object.fromEntries(notes.map((x, k) => [x.id, 'abvwr'[k]]))
+  assert.deepEqual(edges.map((e) => name[e.from] + name[e.to]), ['ab', 'wr'])
+})
+
+test('a canvas file cannot load something through a colour', () => {
+  const open = (color) => T.normalizeDoc({ version: 2, notes: [{ id: 'n', type: 'note', text: '', color, x: 0, y: 0, w: 1, h: 1 }], edges: [], view: { x: 0, y: 0, scale: 1 } }).notes[0].color
+  assert.deepEqual(['url(https://evil.example/x.png)', 'red;x', { a: 1 }, '#A8E6C1', undefined].map(open), ['#ffe08a', '#ffe08a', '#ffe08a', '#A8E6C1', undefined])
+})
+
+test('random edits: undoing everything leads back to the start, and redoing everything to the end, whatever runs do in between', async () => {
+  let seed = 7
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n) }
+  const byHand = (d) => JSON.parse(JSON.stringify({ edges: d.edges, notes: d.notes.map(({ id, type, x, y, w, h, text, color, params }) => ({ id, type, x, y, w, h, text, color, params })) }))
+  for (let round = 0; round < 60; round += 1) {
+    const c = make(Array.from({ length: 6 }, (_, i) => (i < 2 ? { id: `n${i}`, type: 'note', text: `t${i}` } : { id: `n${i}`, type: i === 5 ? 'video' : 'llm', params: { model: 'm', prompt: `p${i}` } })),
+      [['n0', 'text', 'n2', 'prompt'], ['n1', 'text', 'n2', 'prompt'], ['n2', 'text', 'n3', 'prompt'], ['n2', 'text', 'n5', 'prompt']], async (p) => { await tick(rnd(3)); return p === '/text' ? sse(`r${rnd(5)}`) : VIDEO_JOB()(p) })
+    const start = byHand(c.store.get())
+    const runs = []
+    for (let k = 0; k < 14; k += 1) {
+      const { notes, edges } = c.store.get()
+      const pick = notes[rnd(notes.length)]
+      const what = rnd(10)
+      if (!pick) { c.engine.undo(); continue }
+      if (what === 0) drop(c, pick.id)
+      else if (what === 1) { const copied = T.readNodes(T.copyNodes(c.store.get(), notes.filter(() => rnd(2)).map((n) => n.id))); if (copied) c.engine.history.edit((d) => ({ ...d, notes: [...d.notes, ...copied.notes], edges: [...d.edges, ...copied.edges] })) }
+      else if (what === 2) c.engine.edit(pick.id, { x: rnd(99), y: rnd(99) })
+      else if (what === 3) { if (pick.type === 'note') c.engine.edit(pick.id, { text: `t${rnd(9)}` }, `${pick.id}:text`); else c.engine.setParams(pick.id, { prompt: rnd(4) ? `p${rnd(9)}` : undefined }) }
+      else if (what === 4) c.engine.connect(pick.id, outPort(pick), notes[rnd(notes.length)].id, 'prompt')
+      else if (what === 5 && edges.length) { const e = edges[rnd(edges.length)]; c.engine.history.edit((d) => ({ ...d, edges: d.edges.filter((x) => x !== e) })) }
+      else if (what === 6) c.engine.undo()
+      else if (what === 7) c.engine.redo()
+      else if (what === 8) c.engine.stop()
+      else runs.push(c.engine.runChanged())
+      if (rnd(2)) await tick(1)
+    }
+    while (c.engine.redo());
+    const end = byHand(c.store.get())
+    let steps = 0
+    while (c.engine.undo()) steps += 1
+    assert.deepEqual(byHand(c.store.get()), start, `round ${round}: back to the start`)
+    while (c.engine.redo());
+    assert.deepEqual(byHand(c.store.get()), end, `round ${round}: forward to the end`)
+    await Promise.all(runs)
+    await until(() => !c.engine.isRunning())
+    while (c.engine.undo());
+    await until(() => ![...c.store.get().notes, ...c.engine.history.away.values()].some((n) => n.status === 'running'), 'nothing left running')
+    assert.deepEqual([...c.store.get().notes, ...c.engine.history.away.values()].filter((n) => n.status === 'queued' || n.streaming).map((n) => [n.id, n.status]), [], `round ${round}, ${steps} steps`)
+  }
+})
+const outPort = (n) => T.outputsOf(n)[0].id
 
 test('every text key exists in both languages', () => {
   const src = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')

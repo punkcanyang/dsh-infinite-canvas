@@ -928,7 +928,7 @@ export function apply(ctx, config = {}) {
   function editIndex(change) {
     const next = indexQueue.then(async () => {
       const boards = await readIndex()
-      const result = change(boards)
+      const result = await change(boards)
       await writeAtomic(indexFile, JSON.stringify({ version: 1, boards: result.boards }, null, 2))
       return result.value
     })
@@ -969,13 +969,64 @@ export function apply(ctx, config = {}) {
     })
     sendJson(res, 200, { meta })
   }
+  // Deleted canvases are moved to .trash as <id>-<time>.json, with their entry of the list beside them in <id>-<time>.meta.json.
+  const trashDir = join(boardsDir, '.trash')
+  const TRASHED = /^([\w-]{1,64})-(\d{13})\.json$/
+  const metaFile = (file) => join(trashDir, file.replace(/\.json$/, '.meta.json'))
   async function deleteBoard(res, id) {
     if (!validId(id)) return sendJson(res, 400, { error: 'bad id' })
-    const trash = join(boardsDir, '.trash')
-    await fsp.mkdir(trash, { recursive: true })
-    await fsp.rename(join(boardsDir, `${id}.json`), join(trash, `${id}-${Date.now()}.json`)).catch(() => {})
-    await editIndex((boards) => ({ boards: boards.filter((b) => b.id !== id) }))
+    await fsp.mkdir(trashDir, { recursive: true })
+    await editIndex(async (boards) => {
+      const file = `${id}-${Date.now()}.json`
+      const entry = boards.find((b) => b.id === id)
+      if (entry) await writeAtomic(metaFile(file), JSON.stringify(entry))
+      await fsp.rename(join(boardsDir, `${id}.json`), join(trashDir, file)).catch(async (e) => {
+        await fsp.rm(metaFile(file), { force: true })
+        if (e.code !== 'ENOENT') throw e
+      })
+      return { boards: boards.filter((b) => b.id !== id) }
+    })
     sendJson(res, 200, { ok: true })
+  }
+  async function listTrash(res) {
+    const names = await fsp.readdir(trashDir).catch(() => [])
+    const found = await Promise.all(names.map(async (file) => {
+      const m = TRASHED.exec(file)
+      if (!m) return null
+      const entry = { file, deletedAt: Number(m[2]) }
+      try {
+        const { name, nodes } = JSON.parse(await fsp.readFile(metaFile(file), 'utf8'))
+        return { ...entry, name: String(name || ''), nodes: Number(nodes) || 0 }
+      } catch { /* deleted by an earlier version, which did not keep the name: tell it by its first note */ }
+      try {
+        const doc = JSON.parse(await fsp.readFile(join(trashDir, file), 'utf8'))
+        const note = (doc.notes || []).find((n) => n && typeof n.text === 'string' && n.text.trim())
+        return { ...entry, name: '', hint: note ? note.text.trim().split('\n')[0].slice(0, 40) : '', nodes: metaOf(doc).nodes }
+      } catch { return null }
+    }))
+    sendJson(res, 200, { boards: found.filter(Boolean).sort((a, b) => b.deletedAt - a.deletedAt) })
+  }
+  async function restoreBoard(res, body) {
+    const file = String(body.file || '')
+    const m = TRASHED.exec(file)
+    if (!m) return sendJson(res, 400, { error: 'bad name' })
+    const from = join(trashDir, file)
+    const meta = await editIndex(async (boards) => {
+      let doc
+      try { doc = JSON.parse(await fsp.readFile(from, 'utf8')) } catch { return { boards, value: null } }
+      const kept = await fsp.readFile(metaFile(file), 'utf8').then(JSON.parse).catch(() => ({}))
+      // The same canvas may have been restored before and deleted again, or still be there.
+      const taken = !validId(m[1]) || boards.some((b) => b.id === m[1]) || await fsp.access(join(boardsDir, `${m[1]}.json`)).then(() => true, () => false)
+      const id = taken ? randomUUID() : m[1]
+      const now = Date.now()
+      const name = String(kept.name || body.name || 'Canvas').trim().slice(0, 80)
+      const entry = { id, name, createdAt: Number(kept.createdAt) || now, updatedAt: now, ...metaOf(doc) }
+      await fsp.rename(from, join(boardsDir, `${id}.json`))
+      await fsp.rm(metaFile(file), { force: true })
+      return { boards: [...boards, entry], value: entry }
+    })
+    if (!meta) return sendJson(res, 404, { error: 'not found' })
+    sendJson(res, 200, { meta })
   }
   async function revealBoards(res) {
     await fsp.mkdir(boardsDir, { recursive: true })
@@ -986,6 +1037,7 @@ export function apply(ctx, config = {}) {
 
   const POST_ROUTES = {
     '/boards/reveal': (req, res) => revealBoards(res),
+    '/trash/restore': (req, res, body) => restoreBoard(res, body),
     '/text': (req, res, body) => generateText(req, res, body),
     '/decide': (req, res, body, signal) => decide(res, body, signal),
     '/image': (req, res, body, signal) => generateImage(res, body, signal),
@@ -1011,6 +1063,7 @@ export function apply(ctx, config = {}) {
       if (method === 'GET' && sub.startsWith('/video/')) return await videoStatus(res, decodeURIComponent(sub.slice(7)))
       if (method === 'GET' && sub.startsWith('/video-request/')) return await findVideo(res, decodeURIComponent(sub.slice(15)))
       if (method === 'GET' && sub === '/boards') return await listBoards(res)
+      if (method === 'GET' && sub === '/trash') return await listTrash(res)
       if (method === 'GET' && sub.startsWith('/boards/')) return await getBoard(res, decodeURIComponent(sub.slice(8)))
       const boardOp = /^\/boards\/([\w-]{1,64})(\/delete)?$/.exec(sub)
       if (method === 'POST' && boardOp && boardOp[1] !== 'reveal') {

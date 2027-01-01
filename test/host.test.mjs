@@ -235,3 +235,37 @@ test('the list of canvases cannot be overwritten as if it were a canvas', async 
   for (const id of ['index', 'INDEX']) assert.equal((await post(`/boards/${id}`, { doc: { notes: [] } })).status, 400)
   assert.equal((await post('/boards/index/delete', {})).status, 400)
 })
+
+test('a deleted canvas can be restored with its name', async () => {
+  const boards = path.join(data, 'boards')
+  const doc = (text) => ({ version: 2, notes: [{ id: 'n', type: 'note', text }], edges: [], view: { x: 0, y: 0, scale: 1 } })
+  const list = async () => (await get('/trash')).boards
+  await post('/boards/keep-1', { name: '咖啡店 / 短片', doc: doc('one') })
+  await post('/boards/keep-1/delete', {})
+  assert.equal((await get('/boards/keep-1')).status, 404)
+  let [gone] = await list()
+  assert.deepEqual([gone.name, gone.nodes, gone.file.startsWith('keep-1-')], ['咖啡店 / 短片', 1, true])
+  let back = await post('/trash/restore', { file: gone.file })
+  assert.deepEqual([back.status, back.meta.id, back.meta.name, back.meta.nodes], [200, 'keep-1', '咖啡店 / 短片', 1])
+  assert.equal((await get('/boards/keep-1')).doc.notes[0].text, 'one')
+  assert.deepEqual([await list(), fs.readdirSync(path.join(boards, '.trash'))], [[], []])
+  assert.equal((await post('/trash/restore', { file: gone.file })).status, 404)
+  // Another canvas has the same id by now: both are kept.
+  await post('/boards/keep-1/delete', {});
+  [gone] = await list()
+  await post('/boards/keep-1', { name: 'newer', doc: doc('two') })
+  back = await post('/trash/restore', { file: gone.file })
+  assert.notEqual(back.meta.id, 'keep-1')
+  assert.deepEqual([(await get('/boards/keep-1')).doc.notes[0].text, (await get(`/boards/${back.meta.id}`)).doc.notes[0].text], ['two', 'one'])
+  // Deleted by an earlier version, which kept no name.
+  fs.writeFileSync(path.join(boards, '.trash', 'old-board-1767225600000.json'), JSON.stringify(doc('\n幫獨立咖啡店拍短片\n第二行')));
+  [gone] = await list()
+  assert.deepEqual([gone.name, gone.hint, gone.nodes, gone.deletedAt], ['', '幫獨立咖啡店拍短片', 1, 1767225600000])
+  back = await post('/trash/restore', { file: gone.file, name: '未命名画布' })
+  assert.deepEqual([back.meta.id, back.meta.name], ['old-board', '未命名画布'])
+  for (const file of ['../index.json', '../../jobs-1767225600000.json', 'x/../y-1767225600000.json', 'a-1767225600000.meta.json', '', null, { a: 1 }]) assert.equal((await post('/trash/restore', { file })).status, 400, String(file))
+  const foreign = await fetch(`${base}/trash/restore`, { method: 'POST', body: JSON.stringify({ file: 'a-1767225600000.json' }) })
+  assert.equal(foreign.status, 403)
+  await post('/boards/index', {})
+  assert.ok(Array.isArray((await get('/boards')).boards))
+})
