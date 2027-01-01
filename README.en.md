@@ -25,7 +25,11 @@ This canvas was run for real. The demo text is in Traditional Chinese; the yello
 
 Write one criterion per line. `|` sets its weight, and a leading `!` makes it a must-pass. The node samples up to 24 frames, measures loudness and silence, transcribes speech, and asks a vision model to score each line.
 
-A failed video can be redone automatically, up to a limit you set (five at most), with the review notes added to the prompt. Pass and Fail are separate outputs, so each can lead somewhere different.
+A failed video can be redone automatically, up to a limit you set (five at most), with the review notes added to the prompt. Every version is kept. The node shows them side by side with their scores and passes on the one that missed the fewest must-pass items and scored highest. If you prefer another, click it: the video node and everything else linked to it switch to that version too. Pass and Fail are separate outputs, so each can lead somewhere different.
+
+You can also require a length, an aspect ratio or a minimum mean volume. `ffmpeg` measures these without asking a model, and a video that misses one fails whatever its score.
+
+Image review works from the same kind of criteria. It takes up to 12 pictures at once and passes on the best. Linked to a single image generation node, it can have the picture redone as well.
 
 ## The road not taken costs nothing
 
@@ -45,13 +49,13 @@ If the inputs are fine but you don't like the result, press Get another result i
 
 <img src="assets/readme/safety-en.jpg" width="100%" alt="Three states: the confirmation before a run, the buttons shown when a review can't be read, and a video job kept after stopping">
 
-- Before a run, you see the most model nodes that can run, how many videos can be made, and how many more a failed review could add. It only asks when video is involved; text and images run straight away.
+- Before a run, you see the most model nodes that can run, how many videos can be made, and how many more a failed review could add. It only asks when video is involved; text and images run straight away, and so do redos asked for by an image review.
 - If a model's answer can't be read, nothing is scored and nothing is redone. The node shows what the model said and waits for you.
 - A video job is written to disk before the request goes out. After a page reload, a stop or a dsh restart, Keep checking picks up the same video.
 
 ## Install
 
-You need dsh 0.4 or later and an OpenAI-compatible model gateway. Video review also needs `ffmpeg` and `ffprobe`.
+You need dsh 0.4 or later and an OpenAI-compatible model gateway. Video review also needs `ffmpeg` and `ffprobe`. Image review needs `ffprobe` only when you require an aspect ratio.
 
 ```bash
 dsh plugin --profile web add github:punkcanyang/dsh-infinite-canvas
@@ -100,7 +104,7 @@ Each limit can go up to 16.
 | Node | Endpoint |
 | --- | --- |
 | Model list | `GET /v1/models?kind=…` |
-| Text generation, decision, video review, audio understanding | `POST /v1/chat/completions` |
+| Text generation, decision, video review, image review, audio understanding | `POST /v1/chat/completions` |
 | Image generation | `POST /v1/images/generations`, or `/v1/images/edits` with a reference image |
 | Video generation | `POST /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content` |
 | Speech synthesis | `POST /v1/audio/speech` |
@@ -112,13 +116,13 @@ If your gateway lacks an endpoint, only the nodes that use it stop working.
 
 </details>
 
-## 14 kinds of node
+## 15 kinds of node
 
 | Group | Nodes | What they do |
 | --- | --- | --- |
 | Input | Note, image asset, audio asset | Write text, upload pictures, upload or record sound |
 | Generate | Text, image, video, speech | Text can read images, images can use references, video can start from a given first frame |
-| Understand | Transcription, embedding, rerank, video review | Turn speech into text, compare meaning, sort by relevance, score videos |
+| Understand | Transcription, embedding, rerank, video review, image review | Turn speech into text, compare meaning, sort by relevance, score videos and pictures |
 | Logic | Decision, condition, template | Let a model choose a branch, follow a rule, join several texts |
 
 Ports are coloured by type, and two ports that don't match won't connect. Write `{{input}}` in an instruction to insert what comes from upstream.
