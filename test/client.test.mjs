@@ -1330,7 +1330,7 @@ test('random edits: undoing everything leads back to the start, and redoing ever
     for (let k = 0; k < 14; k += 1) {
       const { notes, edges } = c.store.get()
       const pick = notes[rnd(notes.length)]
-      const what = rnd(10)
+      const what = rnd(12)
       if (!pick) { c.engine.undo(); continue }
       if (what === 0) drop(c, pick.id)
       else if (what === 1) { const copied = T.readNodes(T.copyNodes(c.store.get(), notes.filter(() => rnd(2)).map((n) => n.id))); if (copied) c.engine.history.edit((d) => ({ ...d, notes: [...d.notes, ...copied.notes], edges: [...d.edges, ...copied.edges] })) }
@@ -1341,6 +1341,16 @@ test('random edits: undoing everything leads back to the start, and redoing ever
       else if (what === 6) c.engine.undo()
       else if (what === 7) c.engine.redo()
       else if (what === 8) c.engine.stop()
+      else if (what === 9) { // a drag, now and then with something else in between, that may end where it began
+        const drag = {}
+        c.engine.edit(pick.id, { x: pick.x + 7 }, drag)
+        if (!rnd(3)) c.engine.edit(pick.id, { w: 100 + rnd(9) }, `${pick.id}:w`)
+        c.engine.edit(pick.id, { x: rnd(2) ? pick.x : pick.x + 3 }, drag)
+      } else if (what === 10 && edges.length) { // a link picked up, and put back, moved or dropped
+        const [link, e, canRedo] = [{}, edges[rnd(edges.length)], c.engine.history.can().redo]
+        c.engine.history.edit((d) => ({ ...d, edges: d.edges.filter((x) => x !== e) }), link)
+        if (rnd(3)) { c.engine.history.cancel(link); assert.deepEqual([c.store.get().edges, c.engine.history.can().redo], [edges, canRedo]) } else c.engine.connect(e.from, e.fromPort, notes[rnd(notes.length)].id, 'prompt', link)
+      }
       else runs.push(c.engine.runChanged())
       if (rnd(2)) await tick(1)
     }

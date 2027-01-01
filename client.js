@@ -2551,6 +2551,7 @@ window.__ModuleLoader__.load({
         if (libraryOpen() || (el && (el.isContentEditable || el.matches('textarea,input,select')))) return;
         rootRef.current.focus({ preventScroll: true });
       }, []);
+      useEffect(() => () => engine.history.compose(false), [engine]); // closed in the middle of composing
 
       const removeNodes = (ids) => {
         engine.history.edit((d) => ({ ...d, notes: d.notes.filter((n) => !ids.includes(n.id)), edges: d.edges.filter((e) => !ids.includes(e.from) && !ids.includes(e.to)) }));
