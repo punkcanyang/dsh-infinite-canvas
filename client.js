@@ -1531,7 +1531,8 @@ window.__ModuleLoader__.load({
         const better = (x, y) => ((x.missed - y.missed || y.passes - x.passes || ahead(x, y)) >= 0 ? y : x);
         const best = takes.length ? takes.reduce(better) : null;
         // One whose request failed in an earlier run has yet to judge the newest version: that one stays for it, and so does its error.
-        const failed = reviews.filter((n) => !ids.includes(n.id) && n.status === 'error' && mediaId(judgedBy(typeOf(n), n.outputs.__review)[0]) !== now);
+        const failed = store.get().notes.filter((n) => isReview(n) && !ids.includes(n.id) && n.status === 'error' && sourceAbove(n.id) === src
+          && !((n.outputs || {}).__review && mediaId(judgedBy(typeOf(n), n.outputs.__review)[0]) === now));
         // What a person picked or passed last stays, unless a later version satisfies every review.
         const lists = reviews.map((n) => versionsOf(n).filter((v) => v.from && v.made && ofBatch(gen, v))).filter((x) => x.length);
         const chosen = lists.flat().find((v) => v.picked);
@@ -1539,7 +1540,7 @@ window.__ModuleLoader__.load({
           const media = mediaId(chosen.from);
           const place = (list, m) => list.findIndex((v) => mediaId(v.from) === m);
           const later = best && lists.some((list) => place(list, media) >= 0 && place(list, mediaId(best.from)) > place(list, media));
-          if (!later || failed.length || best.passes < lists.length) { if (media !== now) putBack(src, chosen, saidOf(reviews.filter((n) => !failed.includes(n)), media)); return; }
+          if (!later || best.passes < (failed.length ? best.picks.size : lists.length)) { if (media !== now) putBack(src, chosen, saidOf(reviews.filter((n) => !failed.includes(n)), media)); return; }
         }
         if (best && !failed.length && mediaId(best.from) !== now) putBack(src, best, best.picks);
       }
@@ -1761,9 +1762,10 @@ window.__ModuleLoader__.load({
           const failed = replies.find((x) => x.status === 'rejected');
           if (failed) { answered.set(node.id, { key, got: had }); throw signal.aborted ? abortError() : failed.reason; }
           answered.delete(node.id);
+          const wanted = (url) => !!src && store.get().notes.some((n) => n.id !== node.id && isReview(n) && sourceAbove(n.id) === src && versionsOf(n).some((v) => v.picked && v.url === url));
           const these = files.map((url) => {
             const old = versions.find((v) => v.url === url) || {};
-            return { ...had.get(url), attempt, url, n: old.n, picked: old.picked, from: src ? values[0] : undefined, made: src ? gen.key : undefined, batch: src ? gen.batch : undefined, key, asked };
+            return { ...had.get(url), attempt, url, n: old.n, picked: old.picked || wanted(url) || undefined, from: src ? values[0] : undefined, made: src ? gen.key : undefined, batch: src ? gen.batch : undefined, key, asked };
           });
           let count = versions.reduce((n, v) => Math.max(n, v.n || 0), 0);
           for (const v of these) if (!v.n) { count += 1; v.n = count; }
@@ -1771,7 +1773,7 @@ window.__ModuleLoader__.load({
           const passing = these.filter((v) => v.pass);
           const shown = passing.length ? bestOf(passing) : these.find((v) => v.verdict === 'manual') || bestOf(these);
           versions = [...versions.map((v) => these.find((x) => x.url === v.url) || v), ...these.filter((x) => !versions.some((v) => v.url === x.url))];
-          if (versions.length > MAX_VERSIONS) { const kept = new Set([...these, ...versions.filter((v) => v.picked), ...[...versions].sort(compareVersions)].slice(0, MAX_VERSIONS)); versions = versions.filter((v) => kept.has(v)); }
+          if (versions.length > MAX_VERSIONS) { const kept = new Set([...new Set([...these, ...versions.filter((v) => v.picked), ...[...versions].sort(compareVersions)])].slice(0, MAX_VERSIONS)); versions = versions.filter((v) => kept.has(v)); }
           tries.push({ attempt, score: shown.score, pass: shown.pass, [port]: shown.url });
           const outputs = (total) => reviewOutputs(type, shown, { versions, asked, total, history: tries.slice(), ...(type === 'review' ? {} : { image: values }) });
           if (shown.pass || shown.verdict === 'manual' || attempt > retries) return shown.verdict === 'manual' ? new Hold(outputs(limit + 1)) : outputs(limit + 1);
