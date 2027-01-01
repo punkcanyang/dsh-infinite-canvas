@@ -205,6 +205,42 @@ export function judge(criteria, scores, passScore) {
   return { verdict, pass: verdict === 'pass', score, mustFailed, unrated, criteria: rated }
 }
 
+/** AI clips come out a few frames longer or shorter than asked for. */
+const SECONDS_SLACK = 0.25
+const RATIO_SLACK = 0.03
+/**
+ * Requirements that are measured, not judged by a model. `ok` is null when something could not be measured.
+ * A video without an audio track has no loudness to check; whether it should have sound is a matter for the criteria.
+ */
+export function measure(want, meta, audio) {
+  const w = want && typeof want === 'object' ? want : {}
+  const limit = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+  const checks = []
+  const min = limit(w.minSeconds)
+  const max = limit(w.maxSeconds)
+  if (min !== null || max !== null) {
+    const got = meta.duration > 0 ? Math.round(meta.duration * 100) / 100 : null
+    checks.push({ id: 'seconds', ok: got === null ? null : (min === null || got >= min - SECONDS_SLACK) && (max === null || got <= max + SECONDS_SLACK), got, min, max })
+  }
+  const ratio = /^(\d{1,4}):(\d{1,4})$/.exec(String(w.ratio || ''))
+  if (ratio && Number(ratio[1]) && Number(ratio[2])) {
+    const known = meta.width > 0 && meta.height > 0
+    checks.push({ id: 'ratio', ok: known ? Math.abs(meta.width / meta.height / (ratio[1] / ratio[2]) - 1) <= RATIO_SLACK : null, got: known ? `${meta.width}×${meta.height}` : null, want: ratio[0] })
+  }
+  const quiet = limit(w.minVolume)
+  if (quiet !== null && audio && audio.checked && audio.hasAudio) {
+    const got = audio.meanVolume ?? null
+    checks.push({ id: 'volume', ok: got === null ? null : got >= quiet, got, min: quiet })
+  }
+  return checks
+}
+
+/** A requirement that is not met fails the review whatever the score; one that could not be measured needs a person. */
+export function withChecks(result, checks) {
+  const verdict = result.verdict === 'manual' || checks.some((c) => c.ok === null) ? 'manual' : checks.some((c) => !c.ok) ? 'fail' : result.verdict
+  return { ...result, checks, verdict, pass: verdict === 'pass' }
+}
+
 const INTERNAL = new BlockList()
 for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['224.0.0.0', 3]]) INTERNAL.addSubnet(net, bits, 'ipv4')
 for (const [net, bits] of [['::', 127], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['64:ff9b::', 96]]) INTERNAL.addSubnet(net, bits, 'ipv6')
@@ -824,14 +860,15 @@ export function apply(ctx, config = {}) {
     return frames
   }
 
-  async function review(res, body, signal) {
-    const criteria = (Array.isArray(body.criteria) ? body.criteria : [])
-      .map((c) => ({ text: String(c.text || '').trim(), weight: Math.max(0.1, Number(c.weight) || 1), must: !!c.must }))
-      .filter((c) => c.text)
-      .slice(0, 30)
-    if (!body.model || !body.video || !criteria.length) return sendJson(res, 400, { error: 'model, video and at least one criterion are required' })
+  const REPLY_SHAPE = [
+    'Reply with JSON only. Write every comment, the summary and the suggestions in the same language as the criteria,',
+    'regardless of the language of the transcript:',
+    '{"criteria":[{"index":0,"score":7,"comment":"..."}],"summary":"...","suggestions":"concrete changes to the generation prompt that would fix the failures"}',
+  ]
+
+  /** What the model is shown of a video: frames, loudness and a transcript. */
+  async function videoMaterial(body, signal) {
     const count = Math.min(24, Math.max(1, Math.round(Number(body.frames) || 8)))
-    const passScore = Math.min(100, Math.max(0, Number(body.passScore ?? 70)))
     const { file } = await readMedia(body.video)
     const meta = await probeVideo(file, signal)
     if (!meta.duration) throw Object.assign(new Error('Could not read the video duration'), { status: 422 })
@@ -857,7 +894,6 @@ export function apply(ctx, config = {}) {
         else audio.transcriptError = String(transcript.reason && transcript.reason.message || transcript.reason)
       }
     }
-
     const system = [
       'You are a strict quality reviewer for AI-generated video.',
       'You see evenly spaced frames from one video plus its technical metadata.',
@@ -868,12 +904,9 @@ export function apply(ctx, config = {}) {
       '(for example Chinese characters with the same pronunciation); treat words that sound the same as matching.',
       'If the video has no audio track, any criterion that requires sound scores 0.',
       'If a criterion cannot be verified from the material you were given, say so in the comment and score it 5.',
-      'Reply with JSON only. Write every comment, the summary and the suggestions in the same language as the criteria,',
-      'regardless of the language of the transcript:',
-      '{"criteria":[{"index":0,"score":7,"comment":"..."}],"summary":"...","suggestions":"concrete changes to the generation prompt that would fix the failures"}',
-    ].join('\n')
-    const lines = [
-      body.brief ? `Brief / original request:\n${String(body.brief).slice(0, 8000)}\n` : '',
+      ...REPLY_SHAPE,
+    ]
+    const facts = [
       `Video: ${meta.duration.toFixed(2)} s, ${meta.width}x${meta.height}, ${meta.fps} fps, audio track: ${meta.hasAudio ? 'yes' : 'no'}.`,
       ...(audio.checked && meta.hasAudio ? [
         `Audio levels: mean ${audio.meanVolume ?? '?'} dB, max ${audio.maxVolume ?? '?'} dB; silence ${audio.silenceSeconds ?? '?'} s of ${meta.duration.toFixed(1)} s` +
@@ -881,17 +914,50 @@ export function apply(ctx, config = {}) {
         audio.transcript ? `Audio transcript:\n${audio.transcript.slice(0, 6000)}` : (audio.transcriptError ? `Audio transcript unavailable (${audio.transcriptError.slice(0, 160)}).` : ''),
       ] : []),
       `Frames attached: ${frames.length}, at ${frames.map((f) => `${f.time}s`).join(', ')}.`,
+    ]
+    const pictures = []
+    for (const f of frames) {
+      pictures.push({ type: 'text', text: `Frame at ${f.time}s:` })
+      pictures.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${(await fsp.readFile(f.file)).toString('base64')}` } })
+    }
+    return { system, facts, pictures, seen: { frames: frames.map(({ time, url }) => ({ time, url })), audio, meta } }
+  }
+
+  /** One picture. Its size is only looked up when a requirement depends on it, so that reviewing pictures does not need ffprobe otherwise. */
+  async function imageMaterial(body, signal) {
+    const picture = await dataUrl(body.image)
+    const sized = body.want && body.want.ratio
+    const { width = 0, height = 0 } = sized ? await probeVideo((await readMedia(body.image)).file, signal) : {}
+    const system = [
+      'You are a strict quality reviewer for AI-generated images.',
+      'You see one image.',
+      'Score every criterion from 0 (clearly fails) to 10 (fully met). Base scores only on what the image shows:',
+      'describe to yourself what is actually visible before scoring, and do not assume the image matches the request.',
+      'If a criterion cannot be verified from the image, say so in the comment and score it 5.',
+      ...REPLY_SHAPE,
+    ]
+    return { system, facts: sized ? [`Image: ${width}x${height}.`] : [], pictures: [{ type: 'image_url', image_url: { url: picture } }], seen: { meta: { width, height } } }
+  }
+
+  /** Scores one video or one picture against the criteria. */
+  async function review(res, body, signal) {
+    const criteria = (Array.isArray(body.criteria) ? body.criteria : [])
+      .map((c) => ({ text: String(c.text || '').trim(), weight: Math.max(0.1, Number(c.weight) || 1), must: !!c.must }))
+      .filter((c) => c.text)
+      .slice(0, 30)
+    if (!body.model || !(body.video || body.image) || !criteria.length) return sendJson(res, 400, { error: 'model, a video or an image, and at least one criterion are required' })
+    const passScore = Math.min(100, Math.max(0, Number(body.passScore ?? 70)))
+    const { system, facts, pictures, seen } = body.video ? await videoMaterial(body, signal) : await imageMaterial(body, signal)
+    const lines = [
+      body.brief ? `Brief / original request:\n${String(body.brief).slice(0, 8000)}\n` : '',
+      ...facts,
       '',
       'Criteria:',
       ...criteria.map((c, i) => `${i}. ${c.text}${c.must ? ' (MUST PASS)' : ''} [weight ${c.weight}]`),
     ].filter((x) => x !== '')
-    const content = [{ type: 'text', text: lines.join('\n') }]
-    for (const f of frames) {
-      content.push({ type: 'text', text: `Frame at ${f.time}s:` })
-      content.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${(await fsp.readFile(f.file)).toString('base64')}` } })
-    }
-    const { value, raw } = await askJson(body.model, [{ role: 'system', content: system }, { role: 'user', content }], (text) => parseReview(text, criteria.length), signal)
-    const result = judge(criteria, value && value.scores, passScore)
+    const content = [{ type: 'text', text: lines.join('\n') }, ...pictures]
+    const { value, raw } = await askJson(body.model, [{ role: 'system', content: system.join('\n') }, { role: 'user', content }], (text) => parseReview(text, criteria.length), signal)
+    const result = withChecks(judge(criteria, value && value.scores, passScore), measure(body.want, seen.meta, seen.audio))
     // A result that needs a person is not a 200: a caller that only looks at `pass` must not mistake it for a fail.
     sendJson(res, result.verdict === 'manual' ? 422 : 200, {
       ...(result.verdict === 'manual' ? { error: 'The review needs a person', code: value ? 'incomplete' : 'unparseable', raw } : {}),
@@ -899,9 +965,7 @@ export function apply(ctx, config = {}) {
       passScore,
       summary: value ? value.summary : '',
       suggestions: value ? value.suggestions : '',
-      frames: frames.map(({ time, url }) => ({ time, url })),
-      audio,
-      meta,
+      ...seen,
     })
   }
 

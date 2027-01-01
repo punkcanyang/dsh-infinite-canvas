@@ -1,0 +1,283 @@
+// Review v2: which version goes out, who waits for it, and reviewing pictures. No model is called.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+
+const realTimeout = globalThis.setTimeout
+globalThis.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms || 0, 4), ...rest)
+const tick = (ms) => new Promise((r) => realTimeout(r, ms))
+const until = async (check, label = 'condition') => { for (let i = 0; i < 400; i += 1) { if (check()) return; await tick(5) } throw new Error(`timed out waiting for ${label}`) }
+let mod
+globalThis.window = { __IC_TEST__: true, localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, __ModuleLoader__: { load(m) { mod = m } } }
+new Function('window', fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8'))(globalThis.window)
+mod.factory(() => ({ createElement() {} }))
+const T = globalThis.window.__IC_TEST__
+
+const MEDIA = '/api/infinite-canvas/media/'
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+const sse = (text) => new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\ndata: [DONE]\n\n`)
+const verdict = (score, more = {}) => ({ verdict: score >= 70 ? 'pass' : 'fail', pass: score >= 70, score, passScore: 70, criteria: [{ text: 'a', score: score / 10, weight: 1, comment: `c${score}` }], mustFailed: [], unrated: [], checks: [], summary: '', suggestions: '', ...more })
+const unreadable = { error: 'x', code: 'unparseable', raw: 'Sorry', verdict: 'manual', pass: false, score: null, passScore: 70, criteria: [{ text: 'a', score: null, weight: 1 }], mustFailed: [], unrated: ['a'] }
+
+/** `judge(file, criterion)` gives a score, a whole verdict, or 'manual'. Files are named in the order they are made. */
+function make(notes, edges, judge, more = () => undefined) {
+  const calls = []
+  const o = { ready: () => true, videos: 0, images: 0 }
+  globalThis.fetch = async (url, opts = {}) => {
+    const path = String(url).replace('/api/infinite-canvas', '')
+    const body = opts.body ? JSON.parse(opts.body) : undefined
+    calls.push({ path, body })
+    if (opts.signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
+    const own = await more(path, body, o)
+    if (own) return own
+    if (path === '/video') return json({ id: `job${++o.videos}` })
+    if (path.startsWith('/video/')) { const n = Number(path.slice(10)); return json(o.ready(n) ? { status: 'completed', url: `${MEDIA}v${n}.mp4` } : { status: 'in_progress' }) }
+    if (path === '/image') { o.images += 1; return json({ images: [`${MEDIA}i${o.images}.png`] }) }
+    if (path === '/text') return sse(`text of ${body.prompt}`)
+    if (path === '/transcribe') return json({ text: `heard ${body.audio}` })
+    if (path === '/review') {
+      const got = judge((body.video || body.image).replace(MEDIA, '').replace(/\.\w+$/, ''), body.criteria[0].text, body)
+      return got === 'manual' ? json(unreadable, 422) : json(typeof got === 'number' ? verdict(got) : got)
+    }
+    return json({}, 500)
+  }
+  const store = T.createStore(() => ({
+    version: 2, view: { x: 0, y: 0, scale: 1 },
+    notes: notes.map((n) => ({ status: 'idle', outputs: {}, x: 0, y: 0, w: 1, h: 1, ...n })),
+    edges: edges.map(([from, fromPort, to, toPort], i) => ({ id: `e${i}`, from, fromPort, to, toPort })),
+  }))
+  const toasts = []
+  const engine = T.createEngine(store, T.createStore(() => ({ status: 'idle' })), { get: () => ({}), set: (s) => { if (s.msg) toasts.push(s.msg) } }, (k) => k, {})
+  const get = (id) => store.get().notes.find((n) => n.id === id)
+  const states = () => Object.fromEntries([...T.standing(store.get())].map(([id, i]) => [id, i.state]))
+  return { store, engine, calls, o, toasts, get, states, count: (p) => calls.filter((c) => c.path === p).length, pending: () => T.summary(store.get()).pending, file: (id, port) => { const v = (get(id).outputs || {})[port] || {}; return String(v.url || (v.urls || [])[0] || v.type).replace(MEDIA, '').replace(/\.\w+$/, '') }, review: (id = 'r') => get(id).outputs.__review }
+}
+const video = (id = 'v', p) => ({ id, type: 'video', params: { model: 'm', prompt: id, ...p } })
+const image = (id = 'i', p) => ({ id, type: 'image', params: { model: 'm', prompt: id, ...p } })
+const review = (id = 'r', p) => ({ id, type: 'review', params: { model: 'm', audioModel: 'm', criteria: `${id}|1`, autoRetry: true, maxRetries: 2, ...p } })
+const look = (id = 'r', p) => ({ id, type: 'review.image', params: { model: 'm', criteria: `${id}|1`, autoRetry: true, maxRetries: 2, ...p } })
+const scores = (map) => (file) => map[file]
+const allOf = (c) => c.store.get().notes.filter((n) => n.type !== 'note').map((n) => n.id)
+
+test('of versions scoring 65, 50 and 30, the one with 65 goes to everybody', async () => {
+  const c = make([video(), review(), { id: 'c', type: 'condition', params: { op: 'not_empty' } }, { id: 'f', type: 'condition', params: { op: 'not_empty' } }],
+    [['v', 'video', 'r', 'video'], ['v', 'video', 'c', 'value'], ['r', 'fail', 'f', 'value']], scores({ v1: 65, v2: 50, v3: 30 }))
+  await c.engine.runChanged()
+  assert.equal(c.count('/video'), 3)
+  assert.deepEqual([c.file('v', 'video'), c.file('r', 'fail'), c.file('c', 'true'), c.file('f', 'true')], ['v1', 'v1', 'v1', 'v1'])
+  assert.deepEqual([c.review().score, c.get('r').outputs.score.value, c.review().video.url], [65, 65, `${MEDIA}v1.mp4`])
+  assert.deepEqual(c.review().versions.map((v) => [v.score, v.criteria[0].comment]), [[65, 'c65'], [50, 'c50'], [30, 'c30']])
+  assert.match(c.get('r').outputs.report.text, /versionScores/)
+  assert.deepEqual(c.states(), { v: 'fresh', r: 'fresh', c: 'fresh', f: 'fresh' })
+  c.calls.length = 0
+  c.store.set(T.normalizeDoc(JSON.parse(JSON.stringify(c.store.get()))))
+  await c.engine.runChanged()
+  assert.equal(c.calls.length, 0)
+})
+
+test('fewer missed must-pass items beat a higher score, and of two equals the later goes out', async () => {
+  const must = (score, n, checks = []) => verdict(score, { verdict: 'fail', pass: false, mustFailed: Array(n).fill('x'), checks })
+  const c = make([video(), review('r', { maxRetries: 3 })], [['v', 'video', 'r', 'video']], scores({ v1: must(95, 1), v2: must(40, 0), v3: must(80, 0, [{ id: 'ratio', ok: false }]), v4: must(40, 0) }))
+  await c.engine.runChanged()
+  assert.deepEqual([c.file('v', 'video'), c.file('r', 'fail')], ['v4', 'v4'])
+})
+
+test('other nodes that use the video wait, except the ones its review depends on', async () => {
+  const c = make([video(), review(), { id: 's', type: 'condition', params: { op: 'not_empty' } }, { id: 'sum', type: 'template', params: { template: 'about {{a}}' } }, { id: 'x', type: 'condition', params: { op: 'not_empty' } }],
+    [['v', 'video', 'r', 'video'], ['v', 'video', 's', 'value'], ['s', 'true', 'sum', 'a'], ['sum', 'text', 'r', 'brief'], ['v', 'video', 'x', 'value']], scores({ v1: 20, v2: 90 }))
+  const seen = {}
+  const stop = c.store.subscribe ? c.store.subscribe(() => { for (const id of ['s', 'x']) { const f = c.file(id, 'true'); if (f.startsWith('v')) (seen[id] ||= new Set()).add(f) } }) : null
+  await c.engine.runChanged()
+  if (stop) stop()
+  assert.deepEqual([c.file('v', 'video'), c.file('x', 'true'), c.states().x, c.get('r').status], ['v2', 'v2', 'fresh', 'done'])
+  if (stop) assert.deepEqual([[...seen.x], [...seen.s]], [['v2'], ['v1']]) // x never saw the first one, s had to
+})
+
+test('stopping between versions loses none, and the run after it still compares them', async () => {
+  const c = make([video(), review('r', { maxRetries: 1 })], [['v', 'video', 'r', 'video']], scores({ v1: 65, v2: 50, v3: 20 }))
+  c.o.ready = (n) => n !== 2
+  const run = c.engine.runChanged()
+  await until(() => c.get('v').job?.id === 'job2')
+  c.engine.stop()
+  await run
+  assert.deepEqual([c.get('r').status, c.review().score, c.file('v', 'video')], ['interrupted', 65, 'v1'])
+  c.store.set(T.normalizeDoc(JSON.parse(JSON.stringify(c.store.get()))))
+  c.o.ready = () => true
+  c.engine.setParams('r', { autoRetry: true }) // no change
+  const cost = c.engine.costOf(allOf(c), false)
+  const before = c.count('/video')
+  await c.engine.runChanged()
+  assert.ok(c.count('/video') - before <= cost.videos + cost.redos)
+  assert.equal(c.file('v', 'video'), 'v1')
+  assert.deepEqual(c.review().versions.map((v) => v.url.slice(-6, -4)).slice(0, 2), ['v1', 'v2'])
+  assert.equal(c.pending(), 0)
+})
+
+test('another result asked for by hand is not swapped for an older version', async () => {
+  const c = make([video(), review()], [['v', 'video', 'r', 'video']], scores({ v1: 65, v2: 50, v3: 30, v4: 40, v5: 35, v6: 20 }))
+  await c.engine.runChanged()
+  await c.engine.runNode('v')
+  await c.engine.runChanged()
+  assert.deepEqual([c.file('v', 'video'), c.review().versions.length], ['v4', 3])
+})
+
+test('only versions of the same request are compared', async () => {
+  const c = make([video(), review('r', { maxRetries: 1 })], [['v', 'video', 'r', 'video']], scores({ v1: 65, v2: 30 }), (p, body, o) => { if (p === '/review' && o.videos === 1) c.engine.setParams('v', { prompt: 'changed meanwhile' }) })
+  await c.engine.runChanged()
+  assert.deepEqual([c.file('v', 'video'), c.states().v], ['v2', 'fresh'])
+})
+
+test('two reviews of one video settle on a version both have judged', async () => {
+  const table = { a: { v1: 60, v2: 95, v3: 40 }, b: { v1: 60, v2: 10, v3: 55 } }
+  const c = make([video(), review('a'), review('b'), { id: 'c', type: 'condition', params: { op: 'not_empty' } }], [['v', 'video', 'a', 'video'], ['v', 'video', 'b', 'video'], ['v', 'video', 'c', 'value']], (file, who) => table[who][file] ?? 5)
+  const cost = c.engine.costOf(allOf(c), false)
+  await c.engine.runChanged()
+  const at = c.file('v', 'video')
+  assert.deepEqual([c.review('a').video.url, c.review('b').video.url, c.file('c', 'true')], [`${MEDIA}${at}.mp4`, `${MEDIA}${at}.mp4`, at])
+  assert.equal(at, 'v2') // one of them passes it
+  assert.ok(c.count('/video') <= cost.videos + cost.redos)
+  assert.equal(c.pending(), 0)
+})
+
+test('picking another version by hand moves the generator and every review of it, and costs nothing', async () => {
+  const c = make([video(), review('a'), review('b', { autoRetry: false }), { id: 'c', type: 'condition', params: { op: 'not_empty' } }], [['v', 'video', 'a', 'video'], ['v', 'video', 'b', 'video'], ['v', 'video', 'c', 'value']], (file) => ({ v1: 65, v2: 50, v3: 30 })[file])
+  await c.engine.runChanged()
+  assert.equal(c.file('v', 'video'), 'v1')
+  const other = c.review('a').versions.find((v) => v.score === 30).url
+  c.calls.length = 0
+  c.engine.pickVersion('a', other)
+  assert.deepEqual([c.file('v', 'video'), c.file('a', 'fail'), c.review('a').picked, c.review('a').score], ['v3', 'v3', true, 30])
+  assert.deepEqual([c.states().v, c.states().a, c.states().c], ['fresh', 'fresh', 'stale'])
+  await c.engine.runChanged()
+  assert.deepEqual([c.count('/video'), c.file('c', 'true'), c.file('v', 'video')], [0, 'v3', 'v3'])
+  // Raising the limit does not overrule a choice made by hand.
+  c.engine.setParams('a', { maxRetries: 5 })
+  assert.equal(c.states().a, 'fresh')
+  // Once the generator has made something else, an older version is not put in its place.
+  await c.engine.runNode('v')
+  const made = c.file('v', 'video')
+  c.engine.pickVersion('a', `${MEDIA}v1.mp4`)
+  assert.deepEqual([c.file('v', 'video'), c.toasts.at(-1)], [made, 'videoChanged'])
+})
+
+test('an unreadable version stays in question, and the earlier ones can be picked instead', async () => {
+  const c = make([video(), review(), { id: 'l', type: 'llm', params: { model: 'm' } }], [['v', 'video', 'r', 'video'], ['r', 'report', 'l', 'prompt']], scores({ v1: 65, v2: 'manual', v3: 99 }))
+  await c.engine.runChanged()
+  assert.deepEqual([c.count('/video'), c.get('r').status, c.file('v', 'video'), c.count('/text')], [2, 'manual', 'v2', 0])
+  c.engine.pickVersion('r', `${MEDIA}v1.mp4`)
+  assert.deepEqual([c.get('r').status, c.file('v', 'video'), c.file('r', 'fail')], ['done', 'v1', 'v1'])
+  c.engine.pickVersion('r', `${MEDIA}v2.mp4`)
+  assert.equal(c.get('r').status, 'manual')
+  c.engine.resolveReview('r', true)
+  assert.deepEqual([c.get('r').status, c.file('r', 'pass'), c.states().r, c.review().versions.length], ['done', 'v2', 'fresh', 2])
+  c.engine.pickVersion('r', `${MEDIA}v1.mp4`)
+  c.engine.pickVersion('r', `${MEDIA}v2.mp4`)
+  assert.deepEqual([c.get('r').status, c.review().byHand], ['done', true]) // the decision is remembered
+})
+
+test('a refused redo leaves the versions there are', async () => {
+  const c = make([video(), review()], [['v', 'video', 'r', 'video']], scores({ v1: 65, v2: 50 }), (p, b, o) => (p === '/video' && o.videos === 2 ? json({ error: 'no credit' }, 502) : undefined))
+  await c.engine.runChanged()
+  assert.deepEqual([c.get('v').status, c.file('v', 'video'), c.get('r').status, c.review().versions.length], ['done', 'v1', 'done', 2])
+  assert.equal(c.review().history.at(-1).error, 'no credit')
+  assert.equal(c.pending(), 0)
+})
+
+test('a review saved by 2.7.0 opens as up to date and is not run again', async () => {
+  const doc = { version: 2, view: { x: 0, y: 0, scale: 1 }, edges: [{ id: 'e', from: 'v', fromPort: 'video', to: 'r', toPort: 'video' }], notes: [
+    { ...video(), status: 'done', outputs: { video: { type: 'video', url: `${MEDIA}v1.mp4` } }, x: 0, y: 0, w: 1, h: 1, ranAt: 1 },
+    { ...review(), status: 'done', ranAt: 2, x: 0, y: 0, w: 1, h: 1, outputs: { pass: { type: 'skip' }, fail: { type: 'video', url: `${MEDIA}v1.mp4` }, __review: { type: 'meta', ...verdict(40), attempts: 3, total: 3, history: [{ attempt: 1, score: 40, video: `${MEDIA}v1.mp4` }], video: { type: 'video', url: `${MEDIA}v1.mp4` } } } }] }
+  const c = make([], [], () => 90)
+  c.store.set(T.normalizeDoc(doc))
+  assert.deepEqual([c.states().v, c.states().r], ['fresh', 'fresh'])
+  await c.engine.runChanged()
+  assert.equal(c.calls.length, 0)
+  c.engine.pickVersion('r', 'nonsense')
+  // The same request as before the measured requirements existed.
+  const key = c.get('r').key
+  c.engine.setParams('r', { ratio: 'any', minVolume: '', minSeconds: 0 })
+  assert.equal(T.standing(c.store.get()).get('r').key, key)
+  c.engine.setParams('r', { ratio: '9:16' })
+  assert.equal(c.states().r, 'stale')
+})
+
+test('versions in a canvas file may only point at this plugin\'s own files', () => {
+  const make1 = (url) => T.normalizeDoc({ version: 2, edges: [], notes: [{ ...review(), status: 'done', outputs: { __review: { type: 'meta', ...verdict(40), versions: [{ url: `${MEDIA}a.mp4` }, { url, from: { type: 'video', url } }] } } }] }).notes[0]
+  assert.equal(make1('https://evil.example/x.mp4').outputs.__review, undefined)
+  assert.ok(make1(`${MEDIA}b.mp4`).outputs.__review)
+  const c = make([{ ...review(), status: 'done', outputs: { __review: { type: 'meta', versions: [null, 5, { url: 7 }, {}] } } }, { ...look('q'), status: 'done', outputs: { __review: { versions: 'x', image: 3 } } }], [], () => 1)
+  for (const id of ['r', 'q']) for (const url of [undefined, 'x', 7]) c.engine.pickVersion(id, url)
+  assert.ok(T.normalizeDoc(c.store.get()))
+})
+
+test('measured requirements go along only when they are set', async () => {
+  const sent = []
+  const c = make([video(), review('r', { autoRetry: false, minSeconds: 5, maxSeconds: '8', ratio: '9:16', minVolume: 35 })], [['v', 'video', 'r', 'video']], (f, w, body) => { sent.push(body.want); return 90 })
+  await c.engine.runChanged()
+  c.engine.setParams('r', { minSeconds: '', maxSeconds: 0, ratio: 'any', audioCheck: false })
+  await c.engine.runChanged()
+  assert.deepEqual(sent, [{ minSeconds: 5, maxSeconds: 8, ratio: '9:16', minVolume: -35 }, undefined])
+  c.engine.setParams('r', { minSeconds: 9, maxSeconds: 3 })
+  await c.engine.runChanged()
+  assert.deepEqual([c.get('r').error, c.count('/review')], ['badSeconds', 2])
+})
+
+test('an unmet requirement is told to the generator', async () => {
+  const c = make([video(), review('r', { maxRetries: 1 })], [['v', 'video', 'r', 'video']], (f) => (f === 'v1' ? verdict(90, { verdict: 'fail', pass: false, checks: [{ id: 'ratio', ok: false, got: '1280×720', want: '9:16' }] }) : 90))
+  await c.engine.runChanged()
+  assert.match(c.calls.filter((x) => x.path === '/video')[1].body.prompt, /feedbackPrefix\n- checkRatio/)
+  assert.deepEqual([c.file('v', 'video'), c.file('r', 'pass')], ['v2', 'v2'])
+})
+
+test('an image review has the picture redone and gives everybody the best one', async () => {
+  const c = make([image(), look(), video('v', { prompt: 'move' })], [['i', 'image', 'r', 'image'], ['i', 'image', 'v', 'frame']], scores({ i1: 55, i2: 50, i3: 30 }))
+  const cost = c.engine.costOf(allOf(c), false)
+  assert.deepEqual([cost.videos, cost.redos, cost.imageRedos, cost.counts['review.image']], [1, 0, 2, 1])
+  await c.engine.runChanged()
+  assert.deepEqual([c.count('/image'), c.count('/video')], [3, 1]) // the video waited, so it was paid for once
+  assert.equal(c.calls.find((x) => x.path === '/video').body.image, `${MEDIA}i1.png`)
+  assert.deepEqual([c.file('i', 'image'), c.file('r', 'fail'), c.pending()], ['i1', 'i1', 0])
+  assert.match(c.calls.filter((x) => x.path === '/image')[1].body.prompt, /feedbackPrefix/)
+  assert.deepEqual([c.calls.find((x) => x.path === '/review').body.images, c.calls.find((x) => x.path === '/review').body.video], [undefined, undefined])
+})
+
+test('reviewing pictures alone asks for no confirmation; with a video below it does', () => {
+  const c = make([image(), look()], [['i', 'image', 'r', 'image']], () => 90)
+  assert.equal(c.engine.costOf(['i', 'r'], false), null)
+})
+
+test('several pictures are ranked and the best one that passes goes out', async () => {
+  const notes = [image('a'), image('b'), { id: 'u', type: 'input.image', params: { url: `${MEDIA}u.png` } }, look()]
+  const links = [['a', 'image', 'r', 'image'], ['b', 'image', 'r', 'image'], ['u', 'image', 'r', 'image']]
+  const c = make(notes, links, scores({ i1: 75, i2: 92, u: 40 }))
+  await c.engine.runChanged()
+  assert.deepEqual([c.count('/review'), c.file('r', 'pass'), c.review().score, c.review().versions.length], [3, 'i2', 92, 3])
+  assert.deepEqual([c.states().r, c.count('/image')], ['fresh', 2])
+  const other = c.review().versions.find((v) => v.score === 40).url
+  c.engine.pickVersion('r', other)
+  assert.deepEqual([c.file('r', 'fail'), c.states().r, c.file('a', 'image'), c.file('b', 'image')], ['u', 'fresh', 'i1', 'i2'])
+  // One unreadable picture does not stop another from passing, but with no pass a person decides and nothing is redone.
+  const d = make(notes, links, (f) => (f === 'u' ? 'manual' : 75))
+  await d.engine.runChanged()
+  assert.equal(d.get('r').status, 'done')
+  const e = make([image('i'), look()], [['i', 'image', 'r', 'image']], (f) => (f === 'i1' ? 20 : f === 'i2' ? 'manual' : 99), (p, b, o) => (p === '/image' ? json({ images: [`${MEDIA}i1.png`, `${MEDIA}i2.png`] }) : undefined))
+  await e.engine.runChanged()
+  assert.deepEqual([e.get('r').status, e.review().url, e.count('/image')], ['manual', `${MEDIA}i2.png`, 1])
+  e.engine.resolveReview('r', true)
+  assert.deepEqual([e.get('r').status, e.file('r', 'pass'), e.states().r], ['done', 'i2', 'fresh'])
+})
+
+test('pictures from several sources fail without being redone', async () => {
+  const c = make([image('a'), image('b'), look()], [['a', 'image', 'r', 'image'], ['b', 'image', 'r', 'image']], () => 20)
+  assert.equal(c.engine.costOf(allOf(c), false), null)
+  await c.engine.runChanged()
+  assert.deepEqual([c.count('/image'), c.get('r').status, c.review().history.at(-1).error, c.pending()], [2, 'done', 'cannotRedoImage', 0])
+})
+
+test('a set of pictures is handed back whole', async () => {
+  const c = make([image(), look('r', { maxRetries: 1 })], [['i', 'image', 'r', 'image']], scores({ a1: 30, b1: 60, a2: 50, b2: 20 }), (p, b, o) => (p === '/image' ? json({ images: ((o.images += 1), [`${MEDIA}a${o.images}.png`, `${MEDIA}b${o.images}.png`]) }) : undefined))
+  await c.engine.runChanged()
+  assert.deepEqual([c.get('i').outputs.image.urls.map((u) => u.slice(-6, -4)), c.file('r', 'fail'), c.states().r], [['a1', 'b1'], 'b1', 'fresh'])
+  c.engine.pickVersion('r', `${MEDIA}a2.png`)
+  assert.deepEqual([c.get('i').outputs.image.urls.map((u) => u.slice(-6, -4)), c.file('r', 'fail'), c.states().r], [['a2', 'b2'], 'a2', 'fresh'])
+})

@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { apply, isInternalAddress, jsonObjects, judge, parseChoice, parseReview, parseScore } from '../index.js'
+import { apply, isInternalAddress, jsonObjects, judge, measure, parseChoice, parseReview, parseScore, withChecks } from '../index.js'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-test-'))
 const data = path.join(home, 'infinite-canvas')
@@ -118,6 +118,54 @@ test('review returns a manual verdict instead of a zero', { skip: !ffmpeg && 'ff
   reset(); replies.push('{"criteria":[{"index":0,"score":10}]}')
   r = await ask([{ text: 'a' }, { text: 'b', must: true }])
   assert.deepEqual([r.status, r.verdict, r.code], [422, 'manual', 'incomplete'])
+})
+
+test('measure: requirements that can be measured are, and the rest need a person', () => {
+  const meta = { duration: 5.04, width: 1280, height: 720 }
+  const sound = { checked: true, hasAudio: true, meanVolume: -45.7 }
+  const ok = (want, m = meta, a = sound) => measure(want, m, a).map((c) => c.ok)
+  assert.deepEqual(ok(undefined), [])
+  assert.deepEqual(ok({ minSeconds: 5, maxSeconds: 5, ratio: '16:9', minVolume: -40 }), [true, true, false])
+  assert.deepEqual([ok({ minSeconds: 6 }), ok({ maxSeconds: 4 }), ok({ ratio: '9:16' }), ok({ minVolume: -50 })], [[false], [false], [false], [true]])
+  assert.deepEqual(ok({ ratio: '16:9' }, { width: 848, height: 480 }), [true]) // what some models call 16:9
+  assert.deepEqual([ok({ maxSeconds: 4, ratio: '1:1' }, {}), ok({ minVolume: -40 }, meta, { checked: true, hasAudio: true })], [[null, null], [null]])
+  assert.deepEqual([ok({ minVolume: -40 }, meta, { checked: true, hasAudio: false }), ok({ ratio: '1:0' }), ok({ ratio: 'x', minSeconds: '5' })], [[], [], []])
+  const pass = { verdict: 'pass', pass: true, score: 90 }
+  assert.deepEqual([withChecks(pass, [{ ok: true }]).verdict, withChecks(pass, [{ ok: false }]).verdict, withChecks(pass, [{ ok: false }, { ok: null }]).verdict, withChecks({ ...pass, verdict: 'manual', pass: false }, [{ ok: false }]).verdict], ['pass', 'fail', 'manual', 'manual'])
+})
+
+test('a quiet video in the wrong shape fails whatever the model says', { skip: !ffmpeg && 'ffmpeg is not installed' }, async () => {
+  fs.mkdirSync(path.join(data, 'media'), { recursive: true })
+  spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=d=2:s=160x90:r=5', '-f', 'lavfi', '-i', 'sine=d=2', '-af', 'volume=-30dB', '-shortest', path.join(data, 'media', 'quiet.mp4')])
+  const ask = (want) => { reset(); replies.push('{"criteria":[{"index":0,"score":10}]}'); return post('/review', { model: 'm', video: '/media/quiet.mp4', frames: 1, criteria: [{ text: 'a' }], want }) }
+  let r = await ask({ minSeconds: 1, maxSeconds: 3, ratio: '9:16', minVolume: -40 })
+  assert.deepEqual([r.status, r.verdict, r.score, r.checks.map((c) => [c.id, c.ok])], [200, 'fail', 100, [['seconds', true], ['ratio', false], ['volume', false]]])
+  r = await ask({ minSeconds: 1, ratio: '16:9' })
+  assert.equal(r.verdict, 'pass')
+})
+
+test('a picture is reviewed by itself, without frames or sound', async () => {
+  fs.mkdirSync(path.join(data, 'media'), { recursive: true })
+  fs.writeFileSync(path.join(data, 'media', 'p.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'))
+  const ask = (more) => post('/review', { model: 'm', image: '/media/p.png', criteria: [{ text: 'an iced drink must not steam', must: true }], ...more })
+  reset(); replies.push('{"criteria":[{"index":0,"score":2,"comment":"steam rises"}],"suggestions":"no steam"}')
+  let r = await ask({ brief: 'iced latte' })
+  assert.deepEqual([r.status, r.verdict, r.score, r.mustFailed, r.frames, r.audio], [200, 'fail', 20, ['an iced drink must not steam'], undefined, undefined])
+  const sent = JSON.parse(seen[0].body).messages
+  assert.match(sent[0].content, /AI-generated images/)
+  assert.deepEqual(sent[1].content.map((x) => x.type), ['text', 'image_url'])
+  assert.match(sent[1].content[0].text, /iced latte[\s\S]*MUST PASS/)
+  reset(); replies.push('no idea', 'still none')
+  r = await ask()
+  assert.deepEqual([r.status, r.code], [422, 'unparseable'])
+  assert.equal((await ask({ image: '/etc/passwd' })).status, 400)
+})
+
+test('the shape of a picture can be required', { skip: !ffmpeg && 'ffmpeg is not installed' }, async () => {
+  spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=d=1:s=90x160', '-frames:v', '1', path.join(data, 'media', 'tall.png')])
+  reset(); replies.push('{"criteria":[{"index":0,"score":10}]}')
+  const r = await post('/review', { model: 'm', image: '/media/tall.png', criteria: [{ text: 'a' }], want: { ratio: '16:9' } })
+  assert.deepEqual([r.verdict, r.checks[0].got], ['fail', '90×160'])
 })
 
 test('one request id makes one video, also when asked twice at once or after the page left', async () => {

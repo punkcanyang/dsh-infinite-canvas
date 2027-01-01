@@ -37,6 +37,7 @@ window.__ModuleLoader__.load({
     const IMAGE_SIZES = ['auto', '1024x1024', '1536x1024', '1024x1536'];
     const VIDEO_SIZES = ['auto', '1280x720', '720x1280'];
     const VIDEO_SECONDS = ['auto', '4', '6', '8', '10'];
+    const RATIOS = ['any', '16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3'];
     const CONDITION_OPS = ['contains', 'not_contains', 'equals', 'not_equals', 'regex', 'gt', 'gte', 'lt', 'lte', 'len_gt', 'empty', 'not_empty'];
     const PREFERRED = {
       text: ['deepseek/deepseek-flash', 'auto/deepseek-v4-flash'],
@@ -53,6 +54,11 @@ window.__ModuleLoader__.load({
     const P = {
       model: (list) => ({ key: 'model', kind: 'model', list }),
       prompt: (rows) => ({ key: 'prompt', kind: 'textarea', rows: rows || 3 }),
+      redo: [
+        { key: 'autoRetry', kind: 'toggle' },
+        { key: 'maxRetries', kind: 'number', min: 1, max: 5, step: 1, show: (p) => !!p.autoRetry },
+        { key: 'useFeedback', kind: 'toggle', show: (p) => !!p.autoRetry },
+      ],
     };
 
     const MODULES = {
@@ -128,11 +134,25 @@ window.__ModuleLoader__.load({
           { key: 'frames', kind: 'number', min: 1, max: 24, step: 1 },
           { key: 'passScore', kind: 'number', min: 0, max: 100, step: 5 },
           { key: 'criteria', kind: 'textarea', rows: 5 },
+          { key: 'minSeconds', kind: 'number', min: 0, step: 1, off: true },
+          { key: 'maxSeconds', kind: 'number', min: 0, step: 1, off: true },
+          { key: 'ratio', kind: 'select', options: RATIOS },
           { key: 'audioCheck', kind: 'toggle', default: true },
           { key: 'audioModel', kind: 'model', list: 'audio', show: (p) => p.audioCheck !== false },
-          { key: 'autoRetry', kind: 'toggle' },
-          { key: 'maxRetries', kind: 'number', min: 1, max: 5, step: 1, show: (p) => !!p.autoRetry },
-          { key: 'useFeedback', kind: 'toggle', show: (p) => !!p.autoRetry },
+          { key: 'minVolume', kind: 'number', min: -90, max: 0, step: 1, off: true, show: (p) => p.audioCheck !== false },
+          ...P.redo,
+        ],
+      },
+      'review.image': {
+        group: 'understand', color: '#f43f5e', icon: 'reviewImage', size: [360, 560],
+        inputs: [{ id: 'image', type: 'image', multi: true, gate: true }, { id: 'brief', type: 'text', multi: true }],
+        outputs: [{ id: 'pass', type: 'image' }, { id: 'fail', type: 'image' }, { id: 'report', type: 'text' }, { id: 'score', type: 'number' }],
+        params: [
+          P.model('vision'),
+          { key: 'passScore', kind: 'number', min: 0, max: 100, step: 5 },
+          { key: 'criteria', kind: 'textarea', rows: 5 },
+          { key: 'ratio', kind: 'select', options: RATIOS },
+          ...P.redo,
         ],
       },
       template: {
@@ -145,13 +165,18 @@ window.__ModuleLoader__.load({
     const GROUPS = [
       ['input', ['note', 'input.image', 'input.audio']],
       ['generate', ['llm', 'image', 'video', 'speech']],
-      ['understand', ['stt', 'embed', 'rerank', 'review']],
+      ['understand', ['stt', 'embed', 'rerank', 'review', 'review.image']],
       ['logic', ['decision', 'condition', 'template']],
     ];
+    const QUIET = -40; // mean dB below which a video is hard to hear
     const DEFAULT_PARAMS = {
       review: {
-        frames: 8, passScore: 70, autoRetry: false, maxRetries: 2, useFeedback: true, audioCheck: true,
+        frames: 8, passScore: 70, autoRetry: false, maxRetries: 2, useFeedback: true, audioCheck: true, minVolume: QUIET,
         criteria: '画面清晰，没有明显变形、闪烁或穿帮 | 2\n内容符合原始需求描述 | 3\n镜头运动流畅自然 | 1\n声音清楚，没有爆音或长时间静音 | 1\n!不能出现文字、字幕或水印 | 1',
+      },
+      'review.image': {
+        passScore: 70, autoRetry: false, maxRetries: 2, useFeedback: true,
+        criteria: '画面清晰，没有变形、多余的手指或糊成一团的细节 | 2\n内容符合原始需求描述 | 3\n没有违反常识的地方，例如冰饮冒热气、影子方向不一致 | 2\n!不能出现乱码文字或水印 | 1',
       },
       stt: { mode: 'chat' },
       decision: { options: '是\n否' },
@@ -223,11 +248,18 @@ window.__ModuleLoader__.load({
         queued: '排队中', in_progress: '生成中 {p}%', dims: '{n} 维', chosen: '选择', branch: '走 {b} 分支', interrupted: '已中断',
         emptyOutput: '运行后结果会显示在这里',
         'mod.review': '影片审核', 'desc.review': '抽帧给模型按标准打分，分通过 / 不通过',
+        'mod.review.image': '图片审核', 'desc.review.image': '按标准给图片打分，多张时选出最好的一张',
         'port.pass': '通过', 'port.fail': '不通过', 'port.report': '审核报告', 'port.brief': '原始需求',
         'param.frames': '抽帧数量', 'param.passScore': '通过分数（0–100）', 'param.criteria': '评分标准（每行一条，| 权重，! 开头为必过项）',
         'param.audioCheck': '检查声音（自动转写语音）', 'param.audioModel': '转写模型', 'port.transcript': '逐字稿',
         audio: '声音', meanVol: '平均 {n} dB', peakVol: '峰值 {n} dB', silenceSec: '静音 {n} 秒', noAudioTrack: '这段视频没有音轨',
         audioLevels: '声音：平均 {mean} dB，峰值 {max} dB，静音 {silence} 秒', transcriptFailed: '语音转写失败：{msg}',
+        'param.minSeconds': '最短时长（秒）', 'param.maxSeconds': '最长时长（秒）', 'param.ratio': '画面比例', 'param.minVolume': '最低平均音量（dB）', 'opt.any': '不检查', off: '不检查',
+        checkSeconds: '时长 {got} 秒（要求 {want}）', checkRatio: '画面 {got}（要求 {want}）', checkVolume: '平均音量 {got} dB（要求不低于 {want} dB）',
+        secondsFrom: '至少 {min} 秒', secondsTo: '最多 {max} 秒', secondsBetween: '{min} 到 {max} 秒', tooQuiet: '音量偏低',
+        versions: '各个版本', versionN: '第 {n} 版', versionScores: '各版得分：{list}。选用第 {n} 版', pickVersion: '第 {n} 版，{score}。点击改用这一版', pickedByHand: '手动选定',
+        reviewingImages: '审核中（{n}/{total} 张）', needImage: '请连接图片输入', tooManyImages: '一次最多审 {n} 张图片', badSeconds: '最短时长大于最长时长，没有视频能通过',
+        cannotRedoImage: '只有接着一个图片生成节点时才能自动重做',
         'param.autoRetry': '不通过时自动重做', 'param.maxRetries': '最多重做次数', 'param.useFeedback': '把审核意见加进提示词',
         'ph.criteria': '画面清晰 | 2\n符合需求 | 3\n!不能有水印',
         reviewPass: '通过', reviewFail: '不通过', scoreOf: '{score} 分 / 通过线 {pass}', attemptOf: '第 {n} 次（共 {total} 次机会）',
@@ -246,14 +278,14 @@ window.__ModuleLoader__.load({
         unparseable: '模型的回答读不懂，没有替你做决定', reviewUnparseable: '审核模型的回答读不懂，没有打分，也不会触发重做',
         reviewIncomplete: '必过项没有得到评分，需要你来判断', modelSaid: '模型原话：{raw}', unratedItems: '未评：{items}', notRated: '未评',
         reviewAgain: '再审一次', markPass: '算通过', markFail: '算不通过', pickOne: '请选一个分支：', decidedByHand: '人工决定',
-        resolved: '已记录你的决定，可以继续运行下游节点', jobGone: '上游已经查不到这支视频。再次运行会重新生成一支', afterRun: '等这次运行结束后再操作', optionsChanged: '分支选项已经改过，请重新运行这个节点', videoChanged: '视频已经换过，请再审一次',
+        resolved: '已记录你的决定，可以继续运行下游节点', jobGone: '上游已经查不到这支视频。再次运行会重新生成一支', afterRun: '等这次运行结束后再操作', optionsChanged: '分支选项已经改过，请重新运行这个节点', videoChanged: '审核的内容已经换过，请再审一次',
         slotWait: '排队中（同时运行数已满）', interruptedPartial: '已中断，内容不完整，不会传给下游',
         jobWaiting: '正在等上游生成', jobKept: '这支视频可能还在上游生成，任务已保留', stopWaiting: '停止等待', resumeJob: '继续查询',
         discardJob: '放弃任务', discardSure: '确定放弃？取不回来', stoppedWaiting: '已停止等待',
         jobUnreachable: '连续多次连不上，任务已保留：{msg}', jobLostContact: '连接中断，任务已保留', jobNeverSent: '这次请求没有送到上游，没有生成视频，可以重新运行',
         jobUncertain: '不确定上游是否已经开始生成（可能已计费），请到模型平台确认后再重跑：{msg}', jobNotSaved: '画布存不了盘，为了不丢视频任务，这次没有发送请求',
         redoPending: '重做的视频还没取回。取回后请再审一次',
-        confirmTitle: '要运行吗？', confirmNodes: '最多运行 {n} 个模型节点：{list}', confirmVideos: '新生成视频 {n} 支', confirmRedos: '审核不通过时，最多再重做 {n} 支视频',
+        confirmTitle: '要运行吗？', confirmNodes: '最多运行 {n} 个模型节点：{list}', confirmVideos: '新生成视频 {n} 支', confirmRedos: '审核不通过时，最多再重做 {n} 支视频', confirmImageRedos: '图片审核不通过时，最多再重做 {n} 次图片',
         confirmAdopt: '接着取回 {n} 支已在生成的视频', confirmMaybe: '其中 {n} 支只在上游结果有变时才会重新生成', confirmRemake: '会放弃 {n} 支还没取回的旧视频：提示词、首帧或设置变了，或者要重跑、重做', confirmGo: '运行', listSep: '、',
       },
       en: {
@@ -301,11 +333,18 @@ window.__ModuleLoader__.load({
         queued: 'Queued', in_progress: 'Generating {p}%', dims: '{n} dims', chosen: 'Chose', branch: 'Took the {b} branch', interrupted: 'Interrupted',
         emptyOutput: 'Results appear here after a run',
         'mod.review': 'Video review', 'desc.review': 'Score sampled frames against criteria, pass / fail',
+        'mod.review.image': 'Image review', 'desc.review.image': 'Score pictures against criteria and pick the best',
         'port.pass': 'Pass', 'port.fail': 'Fail', 'port.report': 'Report', 'port.brief': 'Brief',
         'param.frames': 'Frames to sample', 'param.passScore': 'Pass score (0–100)', 'param.criteria': 'Criteria (one per line, | weight, leading ! = must pass)',
         'param.audioCheck': 'Check sound (auto-transcribe speech)', 'param.audioModel': 'Transcription model', 'port.transcript': 'Transcript',
         audio: 'Sound', meanVol: 'mean {n} dB', peakVol: 'peak {n} dB', silenceSec: 'silence {n} s', noAudioTrack: 'This video has no audio track',
         audioLevels: 'Sound: mean {mean} dB, peak {max} dB, silence {silence} s', transcriptFailed: 'Transcription failed: {msg}',
+        'param.minSeconds': 'Shortest length (s)', 'param.maxSeconds': 'Longest length (s)', 'param.ratio': 'Aspect ratio', 'param.minVolume': 'Lowest mean volume (dB)', 'opt.any': 'Not checked', off: 'not checked',
+        checkSeconds: '{got} s long (required: {want})', checkRatio: 'Picture is {got} (required: {want})', checkVolume: 'Mean volume {got} dB (required: at least {want} dB)',
+        secondsFrom: 'at least {min} s', secondsTo: 'at most {max} s', secondsBetween: '{min} to {max} s', tooQuiet: 'quiet',
+        versions: 'Versions', versionN: 'Version {n}', versionScores: 'Scores by version: {list}. Using version {n}', pickVersion: 'Version {n}, {score}. Click to use this one', pickedByHand: 'Picked by hand',
+        reviewingImages: 'Reviewing ({n}/{total} pictures)', needImage: 'Link an image input', tooManyImages: 'At most {n} pictures can be reviewed at once', badSeconds: 'The shortest length is above the longest, so no video can pass',
+        cannotRedoImage: 'Automatic redos need exactly one image generation node as the source',
         'param.autoRetry': 'Redo automatically on fail', 'param.maxRetries': 'Max redos', 'param.useFeedback': 'Add review notes to the prompt',
         'ph.criteria': 'Sharp image | 2\nMatches the brief | 3\n!No watermark',
         reviewPass: 'Pass', reviewFail: 'Fail', scoreOf: '{score} / pass at {pass}', attemptOf: 'attempt {n} of {total}',
@@ -324,14 +363,14 @@ window.__ModuleLoader__.load({
         unparseable: 'The model\'s reply could not be read, so no branch was chosen', reviewUnparseable: 'The reviewer\'s reply could not be read. Nothing was scored and no redo was started',
         reviewIncomplete: 'A must-pass item was not rated, so this one is yours to judge', modelSaid: 'Model said: {raw}', unratedItems: 'Not rated: {items}', notRated: 'not rated',
         reviewAgain: 'Review again', markPass: 'Accept', markFail: 'Reject', pickOne: 'Pick a branch:', decidedByHand: 'Decided by hand',
-        resolved: 'Decision saved. You can run the nodes after this one', jobGone: 'The gateway no longer knows this video. Running again makes a new one', afterRun: 'Available when this run ends', optionsChanged: 'The branches have changed. Run this node again',videoChanged: 'The video has changed since. Review it again', 
+        resolved: 'Decision saved. You can run the nodes after this one', jobGone: 'The gateway no longer knows this video. Running again makes a new one', afterRun: 'Available when this run ends', optionsChanged: 'The branches have changed. Run this node again',videoChanged: 'What was reviewed has changed since. Review it again', 
         slotWait: 'Waiting for a free slot', interruptedPartial: 'Interrupted. This text is incomplete and is not passed on',
         jobWaiting: 'Waiting for the video', jobKept: 'This video may still be generating. Its job is kept', stopWaiting: 'Stop waiting', resumeJob: 'Keep checking',
         discardJob: 'Discard job', discardSure: 'Discard for good?', stoppedWaiting: 'Stopped waiting',
         jobUnreachable: 'Could not connect after several tries. The job is kept: {msg}', jobLostContact: 'Connection lost. The job is kept', jobNeverSent: 'The request never reached the gateway, so no video was made. You can run it again',
         jobUncertain: 'The video may have been created and billed; check with your provider before running again: {msg}', jobNotSaved: 'The canvas could not be saved, so the video was not requested: its job would have been lost on a reload',
         redoPending: 'The regenerated video has not arrived yet. Review again once it has',
-        confirmTitle: 'Run this?', confirmNodes: 'Up to {n} model nodes: {list}', confirmVideos: 'New videos: {n}', confirmRedos: 'Extra videos if a review fails: up to {n}',
+        confirmTitle: 'Run this?', confirmNodes: 'Up to {n} model nodes: {list}', confirmVideos: 'New videos: {n}', confirmRedos: 'Extra videos if a review fails: up to {n}', confirmImageRedos: 'Extra image runs if an image review fails: up to {n}',
         confirmAdopt: 'Videos already generating that will be picked up: {n}', confirmMaybe: '{n} of them only if what feeds them turns out different', confirmRemake: 'Videos not picked up yet that will be given up: {n}. Their prompt, first frame or settings changed, or they are made again', confirmGo: 'Run', listSep: ', ',
       },
     };
@@ -406,6 +445,45 @@ window.__ModuleLoader__.load({
         return { text: rest, weight, must };
       }).filter((c) => c.text);
     }
+    /** The input a review judges, by kind of review. It has the name of the module that can make such a thing again. */
+    const REVIEWED = { review: 'video', 'review.image': 'image' };
+    const isReview = (n) => Object.hasOwn(REVIEWED, typeOf(n));
+    /** Which files a value stands for, to tell one version from another. */
+    const mediaId = (v) => (v ? v.url || (Array.isArray(v.urls) ? v.urls.join(' ') : '') : '');
+    /** What a finished review judged, as input values. */
+    const judgedBy = (type, r) => { const v = type === 'review' ? r.video : r.image; return Array.isArray(v) ? v : v ? [v] : []; };
+    /** The generator a review can have run again: the only thing linked to the input it judges. */
+    function sourceOf(d, id) {
+      const port = REVIEWED[typeOf(d.notes.find((n) => n.id === id) || {})];
+      if (!port) return null;
+      const into = d.edges.filter((e) => e.to === id && e.toPort === port);
+      const up = into.length === 1 && d.notes.find((n) => n.id === into[0].from);
+      return up && typeOf(up) === port ? up.id : null;
+    }
+    const MAX_IMAGES = 12;
+    const MAX_VERSIONS = 24;
+    /** How many requirements a version misses that it must meet. */
+    const missed = (v) => (v.mustFailed || []).length + (v.checks || []).filter((c) => c.ok === false).length;
+    /** Below zero when version `a` did better than `b`: fewer missed requirements, then a pass, then the score. */
+    const compareVersions = (a, b) => missed(a) - missed(b) || (b.pass ? 1 : 0) - (a.pass ? 1 : 0) || (b.score ?? -1) - (a.score ?? -1);
+    const bestOf = (versions) => versions.reduce((x, y) => (compareVersions(y, x) < 0 ? y : x));
+    /** The versions a review has judged. One saved by an older release knows only the last. */
+    function versionsOf(node) {
+      const r = (node.outputs || {}).__review;
+      if (!r) return [];
+      const list = Array.isArray(r.versions) ? r.versions.filter((v) => v && typeof v === 'object' && typeof v.url === 'string') : [];
+      return list.length ? list : [{ ...r, url: mediaId(judgedBy(typeOf(node), r)[0]), from: judgedBy(typeOf(node), r)[0], key: node.key }];
+    }
+    /** Requirements that are measured. Absent when there are none, so that reviews made before they existed still count. */
+    function wanted(p, video) {
+      const num = (v) => (v != null && v !== '' && Number(v) && Number.isFinite(Number(v)) ? Number(v) : undefined);
+      const quiet = video && p.audioCheck !== false ? num(p.minVolume) : undefined;
+      const w = {
+        minSeconds: video ? num(p.minSeconds) : undefined, maxSeconds: video ? num(p.maxSeconds) : undefined,
+        ratio: p.ratio && p.ratio !== 'any' ? p.ratio : undefined, minVolume: quiet && -Math.abs(quiet),
+      };
+      return Object.values(w).some((v) => v !== undefined) ? w : undefined;
+    }
     const urlsOf = (values) => (values || []).flatMap((v) => v.urls || []);
 
     /**
@@ -428,6 +506,10 @@ window.__ModuleLoader__.load({
       review: (p, v) => ({
         model: p.model, video: ((v.video || [])[0] || {}).url, frames: p.frames || 8, passScore: p.passScore ?? 70,
         criteria: parseCriteria(p.criteria), brief: textOf(v.brief), audio: p.audioCheck !== false, audioModel: p.audioCheck !== false ? p.audioModel : undefined,
+        want: wanted(p, true),
+      }),
+      'review.image': (p, v) => ({
+        model: p.model, images: [...new Set(urlsOf(v.image))], passScore: p.passScore ?? 70, criteria: parseCriteria(p.criteria), brief: textOf(v.brief), want: wanted(p, false),
       }),
       condition: (p, v) => ({ value: (v.value || [])[0], op: p.op || 'contains', operand: String(p.operand == null ? '' : p.operand) }),
       template: (p, v) => ({ template: p.template == null ? null : String(p.template), a: textOf(v.a), b: textOf(v.b), c: textOf(v.c) }),
@@ -475,7 +557,7 @@ window.__ModuleLoader__.load({
     /** A failed review that is now allowed more redos than it had is worth running again. */
     const mayRedoMore = (node) => {
       const r = (node.outputs || {}).__review;
-      return !!r && !r.pass && r.verdict !== 'manual' && !r.byHand && r.total >= 1 && redoLimit(node.params || {}) + 1 > r.total;
+      return !!r && !r.pass && r.verdict !== 'manual' && !r.byHand && !r.picked && r.total >= 1 && redoLimit(node.params || {}) + 1 > r.total;
     };
 
     /**
@@ -537,7 +619,7 @@ window.__ModuleLoader__.load({
       const all = standing(d);
       const whole = targets.length !== 1 || force === true;
       const acts = new Map();
-      const touched = new Set(); // uses a video that a review may have redone
+      const touched = new Set(); // uses a video or picture that a review may have redone
       const visit = (id) => {
         if (acts.has(id)) return acts.get(id);
         const info = all.get(id);
@@ -564,9 +646,9 @@ window.__ModuleLoader__.load({
         targets.forEach(visit);
         const before = touched.size;
         for (const [id, act] of acts) {
-          const { node, ups } = all.get(id) || {};
-          if (!node || typeOf(node) !== 'review' || (act !== 'run' && act !== 'check') || !redoLimit(node.params || {})) continue;
-          const src = ups.find((x) => typeOf(all.get(x).node) === 'video');
+          const { node } = all.get(id) || {};
+          if (!node || (act !== 'run' && act !== 'check') || !redoLimit(node.params || {})) continue;
+          const src = sourceOf(d, id);
           for (const x of acts.keys()) if (src && x !== id && all.has(x) && all.get(x).ups.includes(src)) touched.add(x);
         }
         if (touched.size === before) return acts;
@@ -593,9 +675,9 @@ window.__ModuleLoader__.load({
       return { ...d, notes: d.notes.map((n) => {
         if (n.key != null || !REQUESTS[typeOf(n)]) return n;
         const { key: now, inputs } = all.get(n.id);
-        // A review says itself which video it judged. Otherwise, something above that finished later means this was made from an earlier version of it.
-        const judged = (n.outputs || {}).__review && n.outputs.__review.video;
-        const key = newer(n) ? '' : judged ? keyOf('review', n.params, { ...inputs, video: [judged] }) : now;
+        // A review says itself what it judged. Otherwise, something above that finished later means this was made from an earlier version of it.
+        const judged = isReview(n) && (n.outputs || {}).__review ? judgedBy(typeOf(n), n.outputs.__review) : [];
+        const key = newer(n) ? '' : judged.length ? keyOf(typeOf(n), n.params, { ...inputs, [REVIEWED[typeOf(n)]]: judged }) : now;
         if (n.status === 'done' || n.status === 'manual') return { ...n, key };
         if (n.status === 'queued') return n.was === 'done' || n.was === 'manual' ? { ...n, key } : n; // cut off by a reload before its turn came
         // A failed attempt left the version before it in place. Text may be half written, so that is not trusted.
@@ -638,14 +720,14 @@ window.__ModuleLoader__.load({
     class Hold { constructor(outputs) { this.outputs = outputs; } }
     const POLL = { first: 4000, max: 30000, failures: 10 };
     /** Modules that call a model, for the summary shown before a run. */
-    const MODEL_TYPES = ['llm', 'image', 'video', 'speech', 'stt', 'embed', 'rerank', 'review', 'decision'];
+    const MODEL_TYPES = ['llm', 'image', 'video', 'speech', 'stt', 'embed', 'rerank', 'review', 'review.image', 'decision'];
     const redoLimit = (p) => (p.autoRetry ? Math.min(5, Math.max(1, Math.round(Number(p.maxRetries) || 1))) : 0);
     /** A copy of a canvas must not claim the original's video jobs or half-finished runs. */
     const withoutRuns = (doc) => ({ ...doc, notes: doc.notes.map(({ job, feedback, streaming, was, wasError, ...n }) => (job || n.status === 'running' || n.status === 'queued' ? { ...n, status: resting({ ...n, was }), statusText: '', error: null } : n)) });
 
     /** Only files this plugin stored itself. A canvas file from someone else must not make the browser call other sites. */
     const OWN_MEDIA = /^\/api\/infinite-canvas\/media\/[\w.-]+$/;
-    const MEDIA_KEYS = ['url', 'urls', 'video', 'frames', 'images'];
+    const MEDIA_KEYS = ['url', 'urls', 'video', 'image', 'frames', 'images'];
     function ownMediaOnly(v, key) {
       if (typeof v === 'string') return !v || !MEDIA_KEYS.includes(key) || OWN_MEDIA.test(v);
       if (Array.isArray(v)) return v.every((x) => ownMediaOnly(x, key));
@@ -1104,6 +1186,18 @@ window.__ModuleLoader__.load({
 .dic-transcript{font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text;border-left:2px solid var(--dsw-alias-border-l2);padding-left:8px}
 .dic-frames{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:8px}
 .dic-frames img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:4px;cursor:zoom-in;display:block;background:#000}
+.dic-versions{display:flex;gap:6px;padding:8px 8px 0;overflow-x:auto}
+.dic-version{position:relative;flex:none;width:72px;height:54px;padding:0;border:2px solid transparent;border-radius:7px;overflow:hidden;cursor:pointer;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font:inherit}
+.dic-version img{width:100%;height:100%;object-fit:cover;display:block}
+.dic-version:hover:not(:disabled){border-color:var(--dsw-alias-border-l2)}
+.dic-version.dic-on{border-color:var(--dsw-alias-brand-primary)}
+.dic-version:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dic-version:disabled{cursor:default}
+.dic-version-none{display:flex;align-items:center;justify-content:center;height:100%}
+.dic-version-score{position:absolute;right:2px;bottom:2px;padding:0 5px;border-radius:5px;font-size:11px;font-weight:700;line-height:16px;color:#fff;font-variant-numeric:tabular-nums}
+.dic-version-score.dic-yes{background:#16a34a}
+.dic-version-score.dic-no{background:#dc2626}
+.dic-version-score.dic-wait{background:#b45309}
 .dic-criteria{list-style:none;margin:0;padding:0 8px 6px;display:flex;flex-direction:column;gap:4px;font-size:12px;line-height:1.45}
 .dic-criteria li{display:flex;gap:8px;align-items:flex-start;user-select:text;-webkit-user-select:text}
 .dic-crit-score{flex:none;min-width:22px;text-align:center;border-radius:5px;font-weight:700;font-variant-numeric:tabular-nums;color:#fff;padding:0 3px}
@@ -1161,6 +1255,7 @@ window.__ModuleLoader__.load({
       rerank: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M4 6h10M4 12h7M4 18h4M17 5v14M14 16l3 3 3-3' })]),
       decision: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M12 3v6M12 9l-6 6v6M12 9l6 6v6' }), h('circle', { key: 'b', cx: 12, cy: 9, r: 1.5 })]),
       condition: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M12 3l8 9-8 9-8-9z' }), h('path', { key: 'b', d: 'M10 12h4' })]),
+      reviewImage: (s) => svgIcon(s, [h('rect', { key: 'a', x: 3, y: 4, width: 18, height: 16, rx: 2 }), h('path', { key: 'b', d: 'M8 12l3 3 5-6' })]),
       review: (s) => svgIcon(s, [h('rect', { key: 'a', x: 3, y: 5, width: 13, height: 12, rx: 2 }), h('path', { key: 'b', d: 'M16 9l5-3v10l-5-3' }), h('path', { key: 'c', d: 'M6.5 11l2 2 4-4' })]),
       template: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M8 4H6a2 2 0 0 0-2 2v4l-2 2 2 2v4a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v4l2 2-2 2v4a2 2 0 0 1-2 2h-2' })]),
       play: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M7 5l12 7-12 7z', fill: 'currentColor' })]),
@@ -1287,10 +1382,15 @@ window.__ModuleLoader__.load({
         const a = r.audio || {};
         const audioLine = !a.checked ? '' : !a.hasAudio ? t('noAudioTrack')
           : [tf(t, 'audioLevels', { mean: a.meanVolume ?? '?', max: a.maxVolume ?? '?', silence: a.silenceSeconds ?? '?' }), a.transcript ? `${t('port.transcript')}：${a.transcript}` : ''].filter(Boolean).join('\n');
+        const measured = (r.checks || []).map((c) => `${c.ok == null ? '?' : c.ok ? '✓' : '✗'} [!] ${checkText(c)}`);
+        const all = r.versions || [];
+        const scores = all.length > 1 ? tf(t, 'versionScores', { list: all.map((v) => (v.score == null ? '?' : v.score)).join(t('listSep')), n: all.findIndex((v) => v.url === r.url) + 1 }) : '';
         const rows = r.criteria.map((c) => `${c.score == null ? '?' : c.score >= 6 ? '✓' : '✗'} ${c.must ? '[!] ' : ''}${c.text}（${c.score == null ? t('notRated') : `${c.score}/10`}）${c.comment ? `：${c.comment}` : ''}`);
-        return [head, audioLine, '', ...rows, r.summary ? `\n${r.summary}` : '', r.suggestions && !r.pass ? `\n${tf(t, 'suggestions', { text: r.suggestions })}` : ''].filter((x) => x !== '').join('\n');
+        return [head, scores, audioLine, '', ...measured, ...rows, r.summary ? `\n${r.summary}` : '', r.suggestions && !r.pass ? `\n${tf(t, 'suggestions', { text: r.suggestions })}` : ''].filter((x) => x !== '').join('\n');
       }
+      const checkText = (c) => textOfCheck(c, t);
       const feedbackOf = (r) => [
+        ...(r.checks || []).filter((c) => c.ok === false).map((c) => `- ${checkText(c)}`),
         ...r.criteria.filter((c) => c.score != null && c.score < 6).map((c) => `- ${c.text}：${c.comment || `${c.score}/10`}`),
         r.suggestions ? `${tf(t, 'suggestions', { text: r.suggestions })}` : '',
       ].filter(Boolean).join('\n');
@@ -1300,14 +1400,92 @@ window.__ModuleLoader__.load({
         options.forEach((_, i) => { out['o' + i] = i === index ? { type: 'text', text: input } : SKIP; });
         return out;
       };
-      const reviewOutputs = (r, video) => ({
-        pass: r.verdict !== 'manual' && r.pass ? video : SKIP,
-        fail: r.verdict !== 'manual' && !r.pass ? video : SKIP,
-        report: { type: 'text', text: reviewReport(r, r.attempts, r.total) },
-        score: r.score == null ? SKIP : { type: 'number', value: r.score },
-        transcript: r.audio && r.audio.transcript ? { type: 'text', text: r.audio.transcript } : SKIP,
-        __review: { ...r, type: 'meta', video },
-      });
+      /**
+       * The outputs of a review that settled on version `v`. What belongs to the review as a whole is in `all`:
+       * `versions`, `asked` (the question without the thing judged), `total` and `history`.
+       */
+      function reviewOutputs(type, v, all) {
+        const value = type === 'review' ? { type: 'video', url: v.url } : { type: 'image', urls: [v.url] };
+        const r = { ...v, ...all, type: 'meta', ...(type === 'review' ? { video: value } : {}) };
+        return {
+          pass: r.verdict !== 'manual' && r.pass ? value : SKIP,
+          fail: r.verdict !== 'manual' && !r.pass ? value : SKIP,
+          report: { type: 'text', text: reviewReport(r, v.attempt || 1, r.total) },
+          score: r.score == null ? SKIP : { type: 'number', value: r.score },
+          ...(type === 'review' ? { transcript: r.audio && r.audio.transcript ? { type: 'text', text: r.audio.transcript } : SKIP } : {}),
+          __review: r,
+        };
+      }
+      /** A review node that has settled on another of its versions. */
+      const withVersion = (n, v, extra) => {
+        const { versions, asked, total, history: tries } = n.outputs.__review;
+        const image = typeOf(n) === 'review.image' ? { image: v.from ? [v.from] : n.outputs.__review.image } : {};
+        return { ...n, status: v.verdict === 'manual' ? 'manual' : 'done', error: null, key: v.key, outputs: reviewOutputs(typeOf(n), v, { versions, asked, total, history: tries, ...image, ...extra }) };
+      };
+      /** Give a generator back one of the versions it made, and have its reviews stand for that one. One change, so nothing ever sees half of it. */
+      const putBack = (src, { from, made }, picks, extra) => store.set((d) => ({ ...d, notes: d.notes.map((n) => (
+        n.id === src ? { ...n, outputs: { ...n.outputs, [typeOf(n)]: from }, key: made, status: 'done', error: null, statusText: '' }
+          : picks.has(n.id) ? withVersion(n, picks.get(n.id), extra) : n)) }));
+
+      /**
+       * After every review of a generator's output has finished: the version that did best is the one everybody gets.
+       * Only versions made from the same request are compared, and only those that all of its reviews have judged.
+       */
+      function choose(src, ids) {
+        const gen = find(src);
+        if (!gen || !gen.key || gen.status !== 'done') return;
+        const now = (gen.outputs || {})[typeOf(gen)];
+        const judgedNow = (n) => mediaId(judgedBy(typeOf(n), n.outputs.__review)[0]) === mediaId(now);
+        const reviews = ids.map(find).filter((n) => n && sourceAbove(n.id) === src && (n.outputs || {}).__review && judgedNow(n));
+        // A version only a person can judge, or one a person has picked, stays.
+        if (!reviews.length || reviews.some((n) => n.status === 'manual' || n.outputs.__review.picked)) return;
+        const judged = reviews.filter((n) => n.status === 'done').map((n) => ({ id: n.id, versions: versionsOf(n) }));
+        if (!judged.length) return;
+        const sum = { takes: [] };
+        for (const from of new Map(judged[0].versions.filter((v) => v.from).map((v) => [mediaId(v.from), v.from])).values()) {
+          const picks = new Map();
+          let made = null;
+          for (const { id, versions } of judged) {
+            const mine = versions.filter((v) => mediaId(v.from) === mediaId(from) && v.verdict !== 'manual');
+            if (!mine.length) break;
+            made = made || mine[0].made;
+            picks.set(id, bestOf(mine));
+          }
+          if (picks.size < judged.length || (made || gen.key) !== gen.key) continue;
+          const each = [...picks.values()];
+          sum.takes.push({ from, made: gen.key, picks, missed: each.reduce((n, v) => n + missed(v), 0), passes: each.filter((v) => v.pass).length, score: each.reduce((n, v) => n + (v.score ?? 0), 0) });
+        }
+        if (!sum.takes.length) return;
+        // Equally good: the later one, which was made knowing what was wrong with the earlier.
+        const best = sum.takes.reduce((x, y) => ((y.missed - x.missed || x.passes - y.passes || x.score - y.score) <= 0 ? y : x));
+        if (mediaId(best.from) !== mediaId(now)) putBack(src, best, best.picks);
+      }
+
+      /** A person prefers another version. The generator gives out that one from now on, so everything that used the other shows as out of date. */
+      function pickVersion(id, url) {
+        const node = find(id);
+        const r = node && (node.outputs || {}).__review;
+        const v = r && r.url !== url && versionsOf(node).find((x) => x.url === url);
+        if (!v) return;
+        if (current || isBusy(node)) { toast(t('afterRun')); return; }
+        const src = sourceAbove(id);
+        if (!v.from || !v.made) { // several sources, or none that can make another: only this review changes
+          if ((standing(store.get()).get(id) || {}).key !== node.key) { toast(t('videoChanged')); return; }
+          store.set((d) => ({ ...d, notes: d.notes.map((n) => (n.id === id ? withVersion(n, v, { picked: true }) : n)) }));
+          return;
+        }
+        const gen = src && find(src);
+        const now = gen && mediaId((gen.outputs || {})[typeOf(gen)]);
+        if (!now || !versionsOf(node).some((x) => mediaId(x.from) === now)) { toast(t('videoChanged')); return; } // it has made something else since
+        if (isBusy(gen) || waits.has(src)) { toast(t('afterRun')); return; }
+        const picks = new Map([[id, v]]);
+        for (const n of store.get().notes) {
+          if (n.id === id || sourceAbove(n.id) !== src || isBusy(n) || !(n.outputs || {}).__review) continue;
+          const same = versionsOf(n).filter((x) => x.key && mediaId(x.from) === mediaId(v.from));
+          if (same.length && mediaId(judgedBy(typeOf(n), n.outputs.__review)[0]) !== mediaId(v.from)) picks.set(n.id, bestOf(same));
+        }
+        putBack(src, v, picks, { picked: true });
+      }
 
       /** Change a node's job, but only while it is still the same request. */
       const setJob = (id, rid, patch) => update(id, (n) => (n.job && n.job.rid === rid ? { job: patch && { ...n.job, ...patch } } : {}));
@@ -1340,6 +1518,7 @@ window.__ModuleLoader__.load({
               setJob(id, rid, { gone: true }); // can still be asked about by hand, but the next run makes a new video
               throw Object.assign(new Error(s.error || t('failed')), { final: true });
             } else if (r.ok && s.status === 'completed' && s.url) {
+              update(id, { redone: job.redo }); // whether a review asked for it, also when it is picked up much later
               setJob(id, rid, null);
               return { type: 'video', url: s.url };
             } else if (r.ok && s.status === 'failed') {
@@ -1423,10 +1602,15 @@ window.__ModuleLoader__.load({
         const info = standing(store.get()).get(id);
         const r = info && (info.node.outputs || {}).__review;
         if (!r || info.node.status !== 'manual') return;
-        const now = (info.inputs.video || [])[0];
-        if (!now || now.url !== (r.video || {}).url) { toast(t('videoChanged')); return; }
+        const type = typeOf(info.node);
+        const files = (values) => (values || []).map(mediaId).join(' ');
+        const now = files(info.inputs[REVIEWED[type]]);
+        if (!now || now !== files(judgedBy(type, r))) { toast(t('videoChanged')); return; }
         // The person has seen the settings as they are now, so the decision counts for those.
-        update(id, { status: 'done', error: null, key: info.key, outputs: reviewOutputs({ ...r, verdict: pass ? 'pass' : 'fail', pass, byHand: true }, r.video) });
+        const shown = versionsOf(info.node).find((v) => !r.url || v.url === r.url) || { ...r, url: mediaId(judgedBy(type, r)[0]) };
+        const v = { ...shown, verdict: pass ? 'pass' : 'fail', pass, byHand: true, key: info.key };
+        const versions = Array.isArray(r.versions) ? r.versions.map((x) => (x === shown ? v : x)) : undefined;
+        update(id, (n) => withVersion({ ...n, outputs: { ...n.outputs, __review: { ...r, versions } } }, v));
         toast(t('resolved'));
       }
       /** A person picks the branch a model could not. */
@@ -1439,6 +1623,65 @@ window.__ModuleLoader__.load({
         if (!input) { toast(t('needText')); return; }
         update(id, { status: 'done', error: null, key: info.key, outputs: branchOutputs(pending.options, input, index, t('decidedByHand')) });
         toast(t('resolved'));
+      }
+
+      /**
+       * Both kinds of review: judge what is there, have it made again while that is allowed, and keep every version.
+       * What comes out is the version judged last; `choose` settles on the best once all reviews of it are done.
+       */
+      async function reviewAll({ node, p: used, req, inputs, signal, progress, regenerate, slot, redos }) {
+        const type = typeOf(node);
+        const port = REVIEWED[type];
+        const filesOf = (vals) => [...new Set(vals.flatMap((v) => (type === 'review' ? [v.url] : v.urls || [])).filter(Boolean))];
+        let values = type === 'review' ? inputs.video.slice(0, 1) : inputs.image;
+        if (!filesOf(values).length) throw new Error(t(type === 'review' ? 'needVideo' : 'needImage'));
+        if (filesOf(values).length > MAX_IMAGES) throw new Error(tf(t, 'tooManyImages', { n: MAX_IMAGES }));
+        if (!req.criteria.length) throw new Error(t('needCriteria'));
+        if (req.want && req.want.minSeconds > req.want.maxSeconds) throw new Error(t('badSeconds'));
+        // Never more than was announced when the run started; a limit raised since then counts for the next run.
+        const src = sourceAbove(node.id);
+        const limit = src && src !== redos.src ? 0 : Math.min(redoLimit(used), redos.limit);
+        const retries = Math.min(limit, redos.left);
+        const asked = keyOf(type, used, { ...inputs, [port]: [] });
+        const ask = async (url) => {
+          const { images, ...rest } = req;
+          try { return await postJson('/review', { ...rest, [port]: url }, signal); }
+          catch (e) { if (e.data && e.data.verdict === 'manual') return e.data; throw e; } // nobody could judge it: a person decides, and it is never redone
+        };
+        const gen = () => (src && find(src)) || {};
+        // Versions judged before still count while the generator goes on from them, as after a run that was stopped. A result asked for by hand starts afresh.
+        const before = (node.outputs || {}).__review;
+        const known = before && before.asked === asked && gen().key ? versionsOf(node).filter((v) => v.from && v.made === gen().key) : [];
+        let versions = gen().redone || known.some((v) => mediaId(v.from) === mediaId(values[0])) ? known : [];
+        const tries = [];
+        for (let attempt = 1; ; attempt += 1) {
+          const files = filesOf(values);
+          const word = (n) => (files.length > 1 ? tf(t, 'reviewingImages', { n, total: files.length }) : limit ? tf(t, 'reviewing', { n: attempt, total: limit + 1 }) : t('reviewingOne'));
+          progress(word(0));
+          let ready = 0;
+          const results = await Promise.all(files.map((url) => slot('text', async () => { const r = await ask(url); ready += 1; if (ready < files.length) progress(word(ready)); return r; })));
+          const key = keyOf(type, used, { ...inputs, [port]: values });
+          const these = results.map((r, i) => ({ ...r, attempt, url: files[i], from: src ? values[0] : undefined, made: src ? gen().key : undefined, key }));
+          // Of several pictures the best that passes; if none does, one that could not be judged comes before the rest.
+          const passing = these.filter((v) => v.pass);
+          const shown = passing.length ? bestOf(passing) : these.find((v) => v.verdict === 'manual') || bestOf(these);
+          versions = [...versions.filter((v) => !files.includes(v.url)), ...these];
+          if (versions.length > MAX_VERSIONS) { const kept = new Set([...these, ...[...versions].sort(compareVersions)].slice(0, MAX_VERSIONS)); versions = versions.filter((v) => kept.has(v)); }
+          tries.push({ attempt, score: shown.score, pass: shown.pass, [port]: shown.url });
+          const outputs = (total) => reviewOutputs(type, shown, { versions, asked, total, history: tries.slice(), ...(type === 'review' ? {} : { image: values }) });
+          if (shown.pass || shown.verdict === 'manual' || attempt > retries) return shown.verdict === 'manual' ? new Hold(outputs(limit + 1)) : outputs(limit + 1);
+          // Written down before it is redone, so that stopping now loses neither this version nor its score.
+          update(node.id, (n) => ({ outputs: outputs(attempt), key, params: pinModels(n, used), was: undefined }));
+          progress(tf(t, 'redoing', { n: attempt, total: limit }));
+          try {
+            values = [await regenerate(port, used.useFeedback === false ? null : feedbackOf(shown), values[0])];
+          } catch (e) {
+            if (isAbort(e) || signal.aborted) throw abortError();
+            if (e.pending) throw e;
+            tries.push({ attempt: attempt + 1, error: String(e.message || e) });
+            return outputs(limit + 1);
+          }
+        }
       }
 
       // Each runner receives the node, its params, the non-skipped values per input port, and helpers.
@@ -1482,13 +1725,14 @@ window.__ModuleLoader__.load({
           });
         },
 
-        async image({ node, req, signal, slot }) {
+        async image({ node, req, redo, signal, slot }) {
           if (!req.prompt) throw new Error(t('needPrompt'));
           const j = await slot('image', () => postJson('/image', { ...req, prompt: withFeedback(node, req.prompt) }, signal));
+          update(node.id, { redone: redo || undefined });
           return { image: { type: 'image', urls: j.images || [] } };
         },
 
-        async video({ node, req, used, signal, progress, slot }) {
+        async video({ node, req, used, redo, signal, progress, slot }) {
           if (!req.prompt) throw new Error(t('needPrompt'));
           const waiting = liveJob(find(node.id));
           // Without the review's notes, so a redo that was cut short still counts as the same video.
@@ -1497,7 +1741,7 @@ window.__ModuleLoader__.load({
           return slot('video', async () => {
             // Saved before sending, so a reload at any later moment can ask the Host what became of it.
             // The job it replaces is kept along with it until the gateway has accepted this one.
-            const job = { rid: `v${uid()}`, sig, at: Date.now(), prev: (find(node.id) || {}).job || undefined };
+            const job = { rid: `v${uid()}`, sig, at: Date.now(), redo: redo || undefined, prev: (find(node.id) || {}).job || undefined };
             pin(node.id, used);
             update(node.id, { job });
             const saved = await persist();
@@ -1593,40 +1837,8 @@ window.__ModuleLoader__.load({
           return { true: pass ? value : SKIP, false: pass ? SKIP : value, __choice: { type: 'meta', index: pass ? 0 : 1, label: pass ? 'true' : 'false' } };
         },
 
-        async review({ node, p, req, inputs, signal, progress, regenerate, slot, redos }) {
-          let video = (inputs.video || [])[0];
-          if (!req.video) throw new Error(t('needVideo'));
-          if (!req.criteria.length) throw new Error(t('needCriteria'));
-          // Never more than was announced when the run started; a limit raised since then counts for the next run.
-          const src = videoAbove(node.id);
-          const limit = src && src !== redos.src ? 0 : Math.min(redoLimit(p), redos.limit);
-          const retries = Math.min(limit, redos.left);
-          const history = [];
-          let result;
-          for (let attempt = 1; ; attempt += 1) {
-            progress(limit ? tf(t, 'reviewing', { n: attempt, total: limit + 1 }) : t('reviewingOne'));
-            try {
-              result = await slot('text', () => postJson('/review', { ...req, video: video.url }, signal));
-            } catch (e) {
-              if (!e.data || e.data.verdict !== 'manual') throw e;
-              result = e.data; // nobody could judge it: stop here, never redo
-            }
-            history.push({ attempt, score: result.score, pass: result.pass, video: video.url });
-            if (result.pass || result.verdict === 'manual' || attempt > retries) break;
-            progress(tf(t, 'redoing', { n: attempt, total: limit }));
-            try {
-              video = await regenerate('video', p.useFeedback === false ? null : feedbackOf(result), video.url);
-            } catch (e) {
-              if (isAbort(e) || signal.aborted) throw abortError();
-              if (e.pending) throw e;
-              history.push({ attempt: attempt + 1, error: String(e.message || e) });
-              break;
-            }
-          }
-          const attempts = history.filter((x) => x.video).length;
-          const outputs = reviewOutputs({ ...result, attempts, total: limit + 1, history }, video);
-          return result.verdict === 'manual' ? new Hold(outputs) : outputs;
-        },
+        review: (ctx) => reviewAll(ctx),
+        'review.image': (ctx) => reviewAll(ctx),
 
         template({ p, inputs }) {
           const tpl = p.template == null ? '{{a}}\n\n{{b}}' : String(p.template);
@@ -1636,7 +1848,7 @@ window.__ModuleLoader__.load({
       };
 
       /** Returns 'ok', 'fail', or 'hold' when a person has to decide first. */
-      async function runOne(id, runSignal, redos = { limit: 0, left: 0 }) {
+      async function runOne(id, runSignal, redos = { limit: 0, left: 0 }, redo = false) {
         const node = find(id);
         if (!node) return 'fail';
         const { inputs, gated } = standing(store.get()).get(id);
@@ -1662,7 +1874,7 @@ window.__ModuleLoader__.load({
           const runner = RUNNERS[type];
           const progress = (statusText) => update(id, { statusText });
           const result = await runner({
-            node, p: used, used, inputs, signal, progress, redos, req: REQUESTS[type] && REQUESTS[type](used, inputs),
+            node, p: used, used, inputs, signal, progress, redos, redo, req: REQUESTS[type] && REQUESTS[type](used, inputs),
             slot: (kind, fn) => {
               let before = null;
               const wait = () => { before = (find(id) || {}).statusText || ''; progress(t('slotWait')); };
@@ -1676,21 +1888,21 @@ window.__ModuleLoader__.load({
             regenerate: async (portId, feedback, seen) => {
               const edge = store.get().edges.find((e) => e.to === id && e.toPort === portId);
               const src = edge && find(edge.from);
-              if (!src || !['video', 'image'].includes(typeOf(src))) throw new Error(t('cannotRedo'));
-              // Two reviews of one video take turns, so neither throws away what the other has paid for.
+              if (!src || sourceAbove(id) !== src.id) throw new Error(t(portId === 'image' ? 'cannotRedoImage' : 'cannotRedo'));
+              // Two reviews of one result take turns, so neither throws away what the other has paid for.
               const turn = (redoing.get(src.id) || Promise.resolve()).then(async () => {
                 if (signal.aborted) throw abortError();
                 const before = find(src.id);
                 if (!before) throw new Error(t('cannotRedo'));
                 const ready = before.status === 'done' && before.outputs && before.outputs[edge.fromPort];
-                if (ready && !isSkip(ready) && ready.url && ready.url !== seen) return ready; // the other review already had it redone
+                if (ready && !isSkip(ready) && mediaId(ready) && mediaId(ready) !== mediaId(seen)) return ready; // the other review already had it redone
                 if (src.id !== redos.src) throw new Error(t('cannotRedo')); // linked since the run started, so never announced
                 // A kept job for another request is not the redo being waited for.
                 const other = before.job && before.job.sig && before.job.sig !== standing(store.get()).get(src.id).key ? before.job.rid : null;
                 update(src.id, { feedback: feedback || null });
                 let r;
                 redos.left -= 1;
-                try { r = await runOne(src.id, signal); } finally { update(src.id, { feedback: null }); }
+                try { r = await runOne(src.id, signal, undefined, true); } finally { update(src.id, { feedback: null }); }
                 if (signal.aborted) throw abortError();
                 const after = find(src.id);
                 if (liveJob(after) && !(other && after.job.rid === other)) throw Object.assign(new Error(t('redoPending')), { pending: true });
@@ -1700,7 +1912,7 @@ window.__ModuleLoader__.load({
                   throw new Error((after && after.error) || t('upstreamFailed'));
                 }
                 const v = after.outputs && after.outputs[edge.fromPort];
-                if (!v || isSkip(v)) throw new Error(t('emptyResult'));
+                if (!v || isSkip(v) || !mediaId(v)) throw new Error(t('emptyResult'));
                 return v;
               });
               redoing.set(src.id, turn.catch(() => {}));
@@ -1714,7 +1926,7 @@ window.__ModuleLoader__.load({
           const outputs = hold ? result.outputs : result;
           // Taken from what was sent, not from the node as it is now: it may have been edited meanwhile.
           // A review answers for the last version it saw, which a redo may have replaced.
-          const key = keyOf(type, used, outputs.__review ? { ...inputs, video: [outputs.__review.video] } : inputs);
+          const key = outputs.__review ? outputs.__review.key : keyOf(type, used, inputs);
           update(id, (n) => ({ status: hold ? 'manual' : 'done', outputs, key, params: pinModels(n, used), error: null, statusText: '', streaming: undefined, was: undefined, ranAt: Date.now() }));
           return hold ? 'hold' : 'ok';
         } catch (e) {
@@ -1728,11 +1940,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      /** The video node a review reads from, if it reads from one directly. */
-      const videoAbove = (id) => {
-        const edge = store.get().edges.find((e) => e.to === id && e.toPort === 'video');
-        return edge && typeOf(find(edge.from) || {}) === 'video' ? edge.from : null;
-      };
+      const sourceAbove = (id) => sourceOf(store.get(), id);
       const unqueue = (id) => update(id, (n) => (n.status === 'queued' ? { status: unqueued(n), error: n.wasError || null, was: undefined, wasError: undefined } : {}));
       const everything = () => everythingIn(store.get());
       /** Pressing run on a node that is already up to date, or that waits for a person, means: ask again. */
@@ -1744,9 +1952,9 @@ window.__ModuleLoader__.load({
         const all = standing(d);
         const acts = outline(d, targets, force);
         const counts = {};
-        const cost = { nodes: 0, counts, videos: 0, maybe: 0, adopt: 0, remade: 0, redos: 0 };
+        const cost = { nodes: 0, counts, videos: 0, maybe: 0, adopt: 0, remade: 0, redos: 0, imageRedos: 0 };
         // Whether anything above a node may give it different inputs. Rules and templates give the same answer to the same input.
-        const redone = new Set([...acts].filter(([id, act]) => (act === 'run' || act === 'check') && typeOf(all.get(id).node) === 'review' && redoLimit(all.get(id).node.params || {})).map(([id]) => videoAbove(id)));
+        const redone = new Set([...acts].filter(([id, act]) => (act === 'run' || act === 'check') && isReview(all.get(id).node) && redoLimit(all.get(id).node.params || {})).map(([id]) => sourceAbove(id)).filter(Boolean));
         const replaced = new Set(); // videos whose redo would give up an older job
         const moved = new Map();
         const moves = (id) => {
@@ -1775,15 +1983,12 @@ window.__ModuleLoader__.load({
               else if (act === 'check') cost.maybe += 1;
             }
           }
-          if (type === 'review') {
-            const edge = d.edges.find((e) => e.to === id && e.toPort === 'video');
-            const src = edge && all.get(edge.from);
-            if (src && typeOf(src.node) === 'video') {
-              const extra = redoLimit(node.params || {});
-              cost.redos += extra;
-              const act = acts.get(edge.from);
-              if (extra && liveJob(src.node) && act !== 'run' && act !== 'check') replaced.add(edge.from);
-            }
+          const from = isReview(node) && sourceAbove(id);
+          if (from) {
+            const extra = redoLimit(node.params || {});
+            if (type === 'review') cost.redos += extra; else cost.imageRedos += extra;
+            const act = acts.get(from);
+            if (extra && liveJob(all.get(from).node) && act !== 'run' && act !== 'check') replaced.add(from);
           }
         }
         cost.remade += replaced.size; // an older job kept on a current video is dropped once a redo is accepted
@@ -1807,9 +2012,9 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Who has to wait for whom because a review may have its video redone.
-       * - groups: reviews of the same video finish together. after: other nodes that use the video wait for its reviews.
-       * Neither applies if it would make a node wait for itself.
+       * Who has to wait for whom because a review may have a video or a picture redone.
+       * - groups: reviews of the same result finish together. after: other nodes that use it wait for its reviews.
+       * Neither applies where it would make a node wait for itself.
        */
       function sharing(acts, upsOf, redos) {
         let kept = { groups: new Map(), after: new Map() };
@@ -1832,18 +2037,20 @@ window.__ModuleLoader__.load({
           return [...waits.keys()].some(open);
         };
         for (const src of acts.keys()) {
-          if (typeOf(find(src) || {}) !== 'video') continue;
           const users = [...acts.keys()].filter((id) => upsOf(id).includes(src));
-          const reviews = users.filter((id) => typeOf(find(id)) === 'review');
+          const reviews = users.filter((id) => sourceAbove(id) === src);
           if (!reviews.some((id) => redos.get(id).left > 0)) continue;
-          const next = { groups: new Map(kept.groups), after: new Map(kept.after) };
-          for (const id of users) if (!reviews.includes(id)) next.after.set(id, [...(next.after.get(id) || []), ...reviews]);
-          if (reviews.length > 1) {
-            const group = { src, firsts: new Map() };
-            group.settled = new Promise((resolve) => { group.settle = resolve; });
-            for (const id of reviews) next.groups.set(id, group);
+          const group = { src, firsts: new Map() };
+          group.settled = new Promise((resolve) => { group.settle = resolve; });
+          const together = { groups: new Map(kept.groups), after: kept.after };
+          for (const id of reviews) together.groups.set(id, group);
+          if (!loops(together)) kept = together;
+          // One at a time: a node that one of the reviews depends on cannot wait for them, but the others still can.
+          for (const id of users) {
+            if (reviews.includes(id)) continue;
+            const next = { groups: kept.groups, after: new Map(kept.after).set(id, [...(kept.after.get(id) || []), ...reviews]) };
+            if (!loops(next)) kept = next;
           }
-          if (!loops(next)) kept = next;
         }
         return kept;
       }
@@ -1868,7 +2075,7 @@ window.__ModuleLoader__.load({
           // What each review may have redone, as stated before the run.
           const redos = new Map([...acts.keys()].map((id) => {
             const limit = redoLimit(all.get(id).node.params || {});
-            return [id, { limit, left: works(id) ? limit : 0, src: videoAbove(id) }];
+            return [id, { limit, left: works(id) ? limit : 0, src: sourceAbove(id) }];
           }));
           const { groups, after } = sharing(acts, upsOf, redos);
 
@@ -1902,7 +2109,9 @@ window.__ModuleLoader__.load({
                 const before = { ...node, status: unqueued(node) };
                 if (standing({ ...d, notes: d.notes.map((n) => (n === node ? before : n)) }).get(id).holds) { unqueue(id); return before.status === 'manual' ? 'hold' : 'ok'; }
               }
-              return runOne(id, ac.signal, redos.get(id));
+              const result = await runOne(id, ac.signal, redos.get(id));
+              if (!groups.has(id) && redos.get(id).limit && !ac.signal.aborted) choose(redos.get(id).src, [id]);
+              return result;
             })();
             const group = groups.get(id);
             if (group) group.firsts.set(id, first);
@@ -1910,21 +2119,24 @@ window.__ModuleLoader__.load({
             memo.set(id, promise);
             return promise;
           };
-          /** Reviews of one video: when one of them has it redone, the others look at the new version too, within what they may still redo. */
+          /** Reviews of one result: when one of them has it redone, the others look at the new version too, within what they may still redo. Then the best version is passed on. */
           const settleGroup = async (group) => {
             const results = new Map();
             for (const [id, first] of group.firsts) results.set(id, await first);
             const looked = new Set(); // each review looks at a version once here, whatever is edited meanwhile
             while (!ac.signal.aborted) {
-              const video = ((find(group.src) || {}).outputs || {}).video;
-              const behind = video && [...results.keys()].find((id) => {
-                const r = ((find(id) || {}).outputs || {}).__review;
-                return results.get(id) !== 'fail' && acts.get(id) !== 'blocked' && !held.has(id) && videoAbove(id) === group.src && !looked.has(`${id} ${video.url}`) && r && r.video && r.video.url !== video.url;
+              const gen = find(group.src) || {};
+              const made = mediaId((gen.outputs || {})[typeOf(gen)]);
+              const behind = made && [...results.keys()].find((id) => {
+                const node = find(id) || {};
+                const r = (node.outputs || {}).__review;
+                return results.get(id) !== 'fail' && acts.get(id) !== 'blocked' && !held.has(id) && sourceAbove(id) === group.src && !looked.has(`${id} ${made}`) && r && mediaId(judgedBy(typeOf(node), r)[0]) !== made;
               });
               if (!behind) break;
-              looked.add(`${behind} ${video.url}`);
+              looked.add(`${behind} ${made}`);
               results.set(behind, await runOne(behind, ac.signal, redos.get(behind)));
             }
+            if (!ac.signal.aborted && [...results.keys()].some(works)) choose(group.src, [...results.keys()].filter((id) => acts.get(id) !== 'blocked' && !held.has(id)));
             return results;
           };
           let promises;
@@ -2007,9 +2219,17 @@ window.__ModuleLoader__.load({
 
       return {
         update, edit, setParams, history, undo: (only) => travel(history.undo, only), redo: (only) => travel(history.redo, only), loadModels, defaultModel, rememberModel, listFor, uploadFile, runAll, runChanged, runNode, askAll, askChanged, askNode, askAgain, answer, confirm, stop, dispose, connect, toast,
-        resumeJob, stopWaiting, discardJob, resolveReview, resolveDecision, costOf,
+        resumeJob, stopWaiting, discardJob, resolveReview, resolveDecision, pickVersion, costOf,
         runState, recover, isRunning: () => !!current,
       };
+    }
+
+    /** A measured requirement in words. */
+    function textOfCheck(c, t) {
+      const got = c.got ?? '?';
+      if (c.id === 'seconds') return tf(t, 'checkSeconds', { got, want: tf(t, c.min == null ? 'secondsTo' : c.max == null ? 'secondsFrom' : 'secondsBetween', { min: c.min, max: c.max }) });
+      if (c.id === 'volume') return tf(t, 'checkVolume', { got, want: c.min });
+      return tf(t, 'checkRatio', { got, want: c.want });
     }
 
     // ------------------------------------------------------------ fields
@@ -2129,7 +2349,7 @@ window.__ModuleLoader__.load({
         case 'voice': return h(VoiceField, { node, models, engine, t });
         case 'upload': return h(UploadField, { spec, node, engine, t });
         case 'select': {
-          const optLabel = (o) => (spec.key === 'op' ? t('op.' + o) : (o === 'auto' || o === 'chat' || o === 'asr') ? t('opt.' + o) : o);
+          const optLabel = (o) => (spec.key === 'op' ? t('op.' + o) : (o === 'auto' || o === 'any' || o === 'chat' || o === 'asr') ? t('opt.' + o) : o);
           return h('div', { className: 'dic-field dic-inline' },
             h('span', { className: 'dic-label' }, label),
             h('select', {
@@ -2144,7 +2364,7 @@ window.__ModuleLoader__.load({
         case 'number':
           return h('div', { className: 'dic-field dic-inline' },
             h('span', { className: 'dic-label' }, label),
-            h('input', { className: 'dic-input', type: 'number', min: spec.min, max: spec.max, step: spec.step, value: p[spec.key] == null ? '' : p[spec.key], onChange: (e) => set(e.target.value === '' ? undefined : Number(e.target.value)), onKeyDown: stop }));
+            h('input', { className: 'dic-input', type: 'number', min: spec.min, max: spec.max, step: spec.step, placeholder: spec.off ? t('off') : undefined, value: p[spec.key] == null ? '' : p[spec.key], onChange: (e) => set(e.target.value === '' ? undefined : Number(e.target.value)), onKeyDown: stop }));
         case 'text':
           return h('div', { className: 'dic-field dic-inline' },
             h('span', { className: 'dic-label' }, label),
@@ -2207,11 +2427,12 @@ window.__ModuleLoader__.load({
 
     function AudioSummary({ audio, t }) {
       if (!audio.hasAudio) return h('div', { className: 'dic-audio dic-meta' }, ICONS.speech(13), t('noAudioTrack'));
+      const quiet = audio.meanVolume != null && audio.meanVolume < QUIET;
       const clip = audio.maxVolume != null && audio.maxVolume > -1;
       return h('div', { className: 'dic-audio' },
         h('div', { className: 'dic-row', style: { gap: 10 } },
           h('span', { className: 'dic-meta', style: { display: 'inline-flex', alignItems: 'center', gap: 4 } }, ICONS.speech(13), t('audio')),
-          h('span', { className: 'dic-meta' }, tf(t, 'meanVol', { n: audio.meanVolume ?? '?' })),
+          h('span', { className: 'dic-meta', style: quiet ? { color: 'var(--dsw-alias-state-error-primary)', fontWeight: 600 } : undefined }, tf(t, 'meanVol', { n: audio.meanVolume ?? '?' }) + (quiet ? ` · ${t('tooQuiet')}` : '')),
           h('span', { className: 'dic-meta', style: clip ? { color: 'var(--dsw-alias-state-error-primary)', fontWeight: 600 } : undefined }, tf(t, 'peakVol', { n: audio.maxVolume ?? '?' })),
           h('span', { className: 'dic-meta' }, tf(t, 'silenceSec', { n: audio.silenceSeconds ?? 0 }))),
         audio.transcript ? h('div', { className: 'dic-transcript' }, audio.transcript) : null,
@@ -2294,15 +2515,33 @@ window.__ModuleLoader__.load({
         h('strong', null, t('confirmTitle')),
         h('ul', { id: 'dic-confirm-cost' },
           h('li', null, tf(t, 'confirmNodes', { n: cost.nodes, list })),
-          row('confirmVideos', cost.videos), row('confirmMaybe', cost.maybe), row('confirmRedos', cost.redos), row('confirmRemake', cost.remade), row('confirmAdopt', cost.adopt)),
+          row('confirmVideos', cost.videos), row('confirmMaybe', cost.maybe), row('confirmRedos', cost.redos), row('confirmImageRedos', cost.imageRedos), row('confirmRemake', cost.remade), row('confirmAdopt', cost.adopt)),
         h('div', { className: 'dic-row', style: { justifyContent: 'flex-end' } },
           h('button', { type: 'button', className: 'dic-ghost', onClick: () => engine.answer(false) }, t('cancel')),
           h('button', { type: 'button', className: 'dic-primary', onClick: () => engine.answer(true) }, t('confirmGo')))));
     }
 
-    const portLabel = (node, port, t) => port.label || t(typeOf(node) === 'review' && port.id === 'score' ? 'port.reviewScore' : 'port.' + port.id);
+    const portLabel = (node, port, t) => port.label || t(isReview(node) && port.id === 'score' ? 'port.reviewScore' : 'port.' + port.id);
 
-    function Outputs({ node, t }) {
+    /** Every version a review has judged, with its score. Clicking one passes that one on instead. */
+    function Versions({ node, r, engine, running, t }) {
+      const list = versionsOf(node);
+      if (list.length < 2) return null;
+      return h('div', { className: 'dic-versions', role: 'group', 'aria-label': t('versions') }, list.map((v, i) => {
+        const on = v.url === r.url;
+        const score = v.verdict === 'manual' ? t('st.manual') : v.score == null ? t(v.pass ? 'reviewPass' : 'reviewFail') : String(v.score);
+        const frames = Array.isArray(v.frames) ? v.frames : [];
+        const still = typeOf(node) === 'review.image' ? v.url : (frames[Math.floor(frames.length / 2)] || {}).url;
+        const label = tf(t, 'versionN', { n: i + 1 });
+        return h('button', {
+          key: v.url, type: 'button', className: 'dic-version' + (on ? ' dic-on' : ''), 'aria-pressed': on, disabled: running,
+          title: on ? label : tf(t, 'pickVersion', { n: i + 1, score }), 'aria-label': `${label} ${score}`, onClick: () => engine.pickVersion(node.id, v.url),
+        }, still ? h('img', { src: still, alt: '', draggable: false }) : h('span', { className: 'dic-version-none' }, ICONS.video(18)),
+        h('span', { className: 'dic-version-score ' + (v.verdict === 'manual' ? 'dic-wait' : v.pass ? 'dic-yes' : 'dic-no') }, score));
+      }));
+    }
+
+    function Outputs({ node, engine, running, t }) {
       const type = typeOf(node);
       const outs = node.outputs || {};
       const mod = modOf(node);
@@ -2314,26 +2553,29 @@ window.__ModuleLoader__.load({
         blocks.push(h('div', { key: 'choice', className: 'dic-out' },
           h('span', { className: 'dic-choice', style: { background: mod.color } }, `${t('chosen')} → ${choice.label}`),
           outs.reason && outs.reason.text ? h('div', { className: 'dic-out-text' }, outs.reason.text) : null));
-      } else if (outs.__review && type === 'review') {
+      } else if (outs.__review && isReview(node)) {
         const r = outs.__review;
         blocks.push(h('div', { key: 'review', className: 'dic-out' },
           h('div', { className: 'dic-row', style: { padding: '8px 8px 0' } },
             h('span', { className: 'dic-choice', style: { margin: 0, background: r.verdict === 'manual' ? '#b45309' : r.pass ? '#16a34a' : '#dc2626' } }, r.verdict === 'manual' ? t('st.manual') : r.pass ? t('reviewPass') : t('reviewFail')),
-            r.byHand ? h('span', { className: 'dic-meta' }, t('decidedByHand')) : null,
+            r.byHand || r.picked ? h('span', { className: 'dic-meta' }, t(r.byHand ? 'decidedByHand' : 'pickedByHand')) : null,
             h('span', { className: 'dic-big', style: { padding: 0, fontSize: 18 } }, r.score == null ? '–' : r.score),
             h('span', { className: 'dic-meta' }, `/ 100 · ${tf(t, 'threshold', { n: r.passScore })}`),
-            r.history && r.history.length > 1 ? h('span', { className: 'dic-meta' }, ' · ' + r.history.filter((x) => x.score != null).map((x) => x.score).join(' → ')) : null),
+            !r.versions && r.history && r.history.length > 1 ? h('span', { className: 'dic-meta' }, ' · ' + r.history.filter((x) => x.score != null).map((x) => x.score).join(' → ')) : null),
+          h(Versions, { node, r, engine, running, t }),
           r.mustFailed && r.mustFailed.length ? h('div', { className: 'dic-err', style: { padding: '4px 10px 0' } }, tf(t, 'mustFailed', { items: r.mustFailed.join(t('listSep')) })) : null,
           r.unrated && r.unrated.length && r.score != null ? h('div', { className: 'dic-meta', style: { padding: '4px 10px 0' } }, tf(t, 'unratedItems', { items: r.unrated.join(t('listSep')) })) : null,
-          h('div', { className: 'dic-frames' }, (r.frames || []).map((f) => h('img', { key: f.url, src: f.url, title: `${f.time}s`, draggable: false, onClick: () => window.open(f.url, '_blank', 'noopener') }))),
+          !(r.frames || []).length ? null : h('div', { className: 'dic-frames' }, r.frames.map((f) => h('img', { key: f.url, src: f.url, title: `${f.time}s`, draggable: false, onClick: () => window.open(f.url, '_blank', 'noopener') }))),
           r.audio && r.audio.checked ? h(AudioSummary, { audio: r.audio, t }) : null,
+          r.checks && r.checks.length ? h('ul', { className: 'dic-criteria' }, r.checks.map((c) => h('li', { key: c.id, className: c.ok == null ? 'dic-unrated' : c.ok ? 'dic-ok' : 'dic-bad' },
+            h('span', { className: 'dic-crit-score' }, c.ok == null ? '?' : c.ok ? '✓' : '✗'), h('span', null, h('b', null, '! ' + textOfCheck(c, t)))))) : null,
           h('ul', { className: 'dic-criteria' }, (r.criteria || []).map((c, i) => h('li', { key: i, className: c.score == null ? 'dic-unrated' : c.score >= 6 ? 'dic-ok' : 'dic-bad' },
             h('span', { className: 'dic-crit-score', title: c.score == null ? t('notRated') : undefined }, c.score == null ? '?' : c.score),
             h('span', null, h('b', null, (c.must ? '! ' : '') + c.text), c.comment ? h('span', { className: 'dic-meta' }, ' — ' + c.comment) : null)))),
           r.summary ? h('div', { className: 'dic-out-text' }, r.summary) : null,
           !r.pass && r.suggestions ? h('div', { className: 'dic-out-text' }, tf(t, 'suggestions', { text: r.suggestions })) : null,
           (r.history || []).filter((x) => x.error).map((x, i) => h('div', { key: 'e' + i, className: 'dic-err', style: { padding: '0 10px 8px' } }, x.error))));
-        const v = outs.pass && !isSkip(outs.pass) ? outs.pass : isSkip(outs.fail) && r.video ? r.video : outs.fail;
+        const v = outs.pass && !isSkip(outs.pass) ? outs.pass : isSkip(outs.fail) ? r.video || (r.url ? { type: 'image', urls: [r.url] } : null) : outs.fail;
         if (v && !isSkip(v)) blocks.push(h(ValueView, { key: 'video', value: v, t }));
       } else if (choice && type === 'condition') {
         blocks.push(h('div', { key: 'choice', className: 'dic-out' },
@@ -2407,7 +2649,7 @@ window.__ModuleLoader__.load({
         node.error ? h('div', { className: 'dic-err' }, node.error) : null,
         node.job ? h(JobBar, { node, engine, running, t }) : null,
         st === 'manual' ? h(ManualBar, { node, engine, running, t }) : null,
-        h(Outputs, { node, t })),
+        h(Outputs, { node, engine, running, t })),
       h('div', { className: 'dic-resize', title: t('resize'), onPointerDown: (e) => props.onPointerDownResize(e, node) }));
     }
 
