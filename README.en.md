@@ -50,6 +50,7 @@ If the inputs are fine but you don't like the result, press Get another result i
 <img src="assets/readme/safety-en.jpg" width="100%" alt="Three states: the confirmation before a run, the buttons shown when a review can't be read, and a video job kept after stopping">
 
 - Before a run, you see the most model nodes that can run, how many videos can be made, and how many more a failed review could add. It only asks when video is involved; text and images run straight away, and so do redos asked for by an image review.
+- When two reviews judge the same video and one that can redo it also reads the other's report, no version is chosen: the newest goes out. If it keeps failing, every run redoes it again, so every run asks first, for pictures too.
 - If a model's answer can't be read, nothing is scored and nothing is redone. The node shows what the model said and waits for you.
 - A video job is written to disk before the request goes out. After a page reload, a stop or a dsh restart, Keep checking picks up the same video.
 
