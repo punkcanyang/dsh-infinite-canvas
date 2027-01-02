@@ -1234,7 +1234,8 @@ export function apply(ctx, config = {}) {
       }
       sendJson(res, 404, { error: 'not found' })
     } catch (error) {
-      if (gone.signal.aborted || (error && error.name === 'AbortError')) { if (!res.destroyed) sendJson(res, 503, { error: 'Stopped, because the plugin was closed or reloaded', code: 'closing' }); return }
+      if (res.destroyed) return // the page has gone
+      if (over && gone.signal.aborted) return sendJson(res, 503, { error: 'Stopped, because the plugin was closed or reloaded', code: 'closing' })
       sendJson(res, (error && error.status) || 500, { ...failure(error), seconds: (error && error.seconds) || undefined })
     }
   }
