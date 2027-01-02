@@ -147,12 +147,17 @@ Film and Grab frame run on your computer and don't use the gateway. If your gate
 | Edit | Film, grab frame | Cut videos, narration, music and subtitles together, take a single frame |
 | Logic | Decision, condition, template | Let a model choose a branch, follow a rule, join several texts |
 
-Ports are coloured by type, and two ports that don't match won't connect. Write `{{input}}` in an instruction to insert what comes from upstream.
+Ports are coloured by type, and two ports that don't match won't connect. A condition puts out whatever it lets through, so text is still text after it and can't go into a reference picture. Wrong links that an older canvas already has are drawn in red, and a run stops there with an error.
+
+Write `{{input}}` in an instruction to insert what comes from upstream.
 
 ## Controls and shortcuts
 
 | To | Do this |
 | --- | --- |
+| Add a node | Double-click empty space or press Add module, then type to search. Drag a link from an output onto empty space to list the nodes it fits; the one you choose is connected for you |
+| Rename a node | Double-click its title, or select it and press the pencil |
+| Choose a model | Click the model name and type to search; the ones you used last come first |
 | Pan, zoom | Drag empty space; `⌘`/`Ctrl` + wheel |
 | Select several nodes | Hold `Shift` and drag a box, or hold `Shift` and click them one by one; `⌘`/`Ctrl` + `A` selects all |
 | Undo, redo | `⌘`/`Ctrl` + `Z`, with `Shift` to redo; there are toolbar buttons too |
@@ -160,7 +165,9 @@ Ports are coloured by type, and two ports that don't match won't connect. Write 
 | Delete | `Delete` or Backspace |
 | Switch tabs | `Alt` + `←`/`→` |
 
-Each canvas remembers its last 100 steps. Adding and removing nodes, linking, moving, resizing and changing settings can all be undone, and one drag or one burst of typing counts as a single step. Undo takes back your edits, never the results of a run: a video node deleted by mistake returns with its video, and a result made after a settings change stays where it is. The steps are gone after a page reload.
+Once a node has a result, its settings shrink to one line and leave the room to the picture, video or score. Click that line to open them again. Settings you are typing in stay open. The ? in the lower left corner lists the gestures.
+
+Each canvas remembers its last 100 steps. Adding, removing and renaming nodes, linking, moving, resizing and changing settings can all be undone, and one drag or one burst of typing counts as a single step. Undo takes back your edits, never the results of a run: a video node deleted by mistake returns with its video, and a result made after a settings change stays where it is. The steps are gone after a page reload.
 
 Copied nodes keep their settings and the links between them. They carry no results, so a copy never passes for something that has already run.
 

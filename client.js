@@ -1209,19 +1209,19 @@ window.__ModuleLoader__.load({
       }
       return false;
     }
-    /** The links of a canvas with one more, or why it cannot be made. */
-    function linked(d, { from, fromPort, to, toPort }) {
+    /** The links of a canvas with one more, or why it cannot be made. A copied link may be a wrong one from an older canvas: it stays, as in the original. */
+    function linked(d, { from, fromPort, to, toPort }, copied) {
       const a = d.notes.find((n) => n.id === from);
       const b = d.notes.find((n) => n.id === to);
       const out = a && outputsOf(a).find((p) => p.id === fromPort);
       const inp = b && inputsOf(b).find((p) => p.id === toPort);
       if (!out || !inp || from === to) return {};
-      const type = flowType(d, a, fromPort);
+      const type = copied ? out.type : flowType(d, a, fromPort);
       if (!compatible(type, inp.type)) return { problem: 'badLink', types: { from: type, to: inp.type } };
       if (wouldLoop(d.edges, from, to)) return { problem: 'loopLink' };
       const edges = [...d.edges.filter((e) => !(e.to === to && e.toPort === toPort && (!inp.multi || (e.from === from && e.fromPort === fromPort)))), { id: uid(), from, fromPort, to, toPort }];
       // What goes into a condition also goes on to what is linked after it.
-      const types = inp.type === 'any' ? misfit({ ...d, edges }, b) : null;
+      const types = !copied && inp.type === 'any' ? misfit({ ...d, edges }, b) : null;
       return types ? { problem: 'badPass', types } : { edges };
     }
 
@@ -1266,7 +1266,7 @@ window.__ModuleLoader__.load({
       }
       let edges = [];
       for (const e of Array.isArray(j.edges) ? j.edges : []) {
-        if (e && ids.has(e.from) && ids.has(e.to)) edges = linked({ notes, edges }, { ...e, from: ids.get(e.from), to: ids.get(e.to) }).edges || edges;
+        if (e && ids.has(e.from) && ids.has(e.to)) edges = linked({ notes, edges }, { ...e, from: ids.get(e.from), to: ids.get(e.to) }, true).edges || edges;
       }
       return notes.length ? { notes, edges } : null;
     }
@@ -1378,7 +1378,7 @@ window.__ModuleLoader__.load({
 .dic-media-warn{margin-bottom:8px;padding:6px 8px;border-radius:6px;font-size:12px;word-break:break-word;color:var(--dsw-alias-label-primary);background:color-mix(in srgb,#f59e0b 16%,var(--dsw-alias-bg-base))}
 .dic-media-clean{flex:none;padding:8px 12px 0;border-top:1px solid var(--dsw-alias-border-l1)}
 .dic-empty-state{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--dsw-alias-label-secondary)}
-.dic-root{position:relative;flex:1 1 auto;width:100%;height:auto;min-height:0;overflow:hidden;outline:none;
+.dic-root{position:relative;flex:1 1 auto;width:100%;height:auto;min-height:0;overflow:hidden;overflow:clip;outline:none;
   background-color:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);user-select:none;-webkit-user-select:none;touch-action:none;cursor:default;font-size:13px}
 .dic-root.dic-panning{cursor:grabbing}
 .dic-world{position:absolute;left:0;top:0;width:0;height:0;transform-origin:0 0}
@@ -2989,14 +2989,14 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
     /** Looks like a select, but its choices are only put in the page once it is opened: there may be hundreds. */
     function ChooseButton({ node, spec, label, text, title, onChoose }) {
       return h('button', { type: 'button', className: 'dic-select dic-choose', 'data-param': spec.key, 'aria-haspopup': 'listbox', 'aria-label': `${label} ${text}`, title, onClick: (e) => onChoose(e.currentTarget, node.id, spec.key) },
-        h('span', null, text), ICONS.down(13));
+        h('span', null, String(text ?? '')), ICONS.down(13));
     }
 
     /** What can be chosen for a setting with many choices, in groups, and what choosing one does. */
     function choicesOf(node, key, models, engine, t) {
       const spec = (modOf(node).params || []).find((s) => s.key === key);
       const p = node.params || {};
-      const grouped = (items, of) => { const all = new Map(); for (const x of items) { const g = of(x); if (!all.has(g)) all.set(g, []); all.get(g).push(x); } return [...all.entries()]; };
+      const grouped = (items, of) => { const [all, seen] = [new Map(), new Set()]; for (const x of items) { if (seen.has(x.id)) continue; seen.add(x.id); const g = of(x); if (!all.has(g)) all.set(g, []); all.get(g).push(x); } return [...all.entries()]; };
       if (spec.kind === 'voice') {
         const rank = (v) => (v.lang.startsWith('zh') ? 0 : v.lang.startsWith('en') ? 1 : 2);
         const voices = (models.voices || []).slice().sort((a, b) => rank(a) - rank(b) || a.lang.localeCompare(b.lang) || a.id.localeCompare(b.id));
@@ -3482,23 +3482,28 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
     /** The name of a node while it is being changed. Written down as it is typed, as one step to undo. */
     function TitleInput({ node, engine, t, onEnd }) {
       const group = useRef({});
+      const before = useRef(node.title).current;
+      const typed = useRef(false);
       return h('input', {
         className: 'dic-input dic-title-input', autoFocus: true, maxLength: TITLE_MAX, value: node.title || '', placeholder: t('mod.' + typeOf(node)), 'aria-label': t('rename'),
         onFocus: (e) => e.currentTarget.select(),
-        onChange: (e) => engine.edit(node.id, { title: e.target.value || undefined }, group.current),
+        onChange: (e) => { typed.current = true; engine.edit(node.id, { title: e.target.value || undefined }, group.current); },
         onBlur: () => onEnd(),
         onKeyDown: (e) => {
           e.stopPropagation();
           if (composing(e) || (e.key !== 'Enter' && e.key !== 'Escape')) return;
           e.preventDefault();
-          if (e.key === 'Escape') engine.history.cancel(group.current);
+          if (e.key === 'Escape') {
+            engine.history.cancel(group.current);
+            if (typed.current) engine.edit(node.id, { title: before }, group.current); // part of it is a step of its own if an upload ended meanwhile, or after an undo in here
+          }
           onEnd(true);
         },
       });
     }
 
-    /** Whether a node has anything to show that its settings should make room for. */
-    const hasShown = (n) => !modOf(n).source && typeOf(n) !== 'note' && (n.status === 'manual' || Object.values(n.outputs || {}).some((v) => v && !isSkip(v)));
+    /** Whether a node has anything to show that its settings should make room for. A question that waits for a person is no result. */
+    const hasShown = (n) => !modOf(n).source && typeOf(n) !== 'note' && (n.status === 'manual' || Object.entries(n.outputs || {}).some(([k, v]) => k !== '__pending' && v && !isSkip(v)));
 
     const named = (spec, o, t) => (spec.named && spec.named.includes(o) ? t(`opt.${spec.key}.${o}`) : spec.key === 'op' ? t('op.' + o) : ['auto', 'any', 'chat', 'asr'].includes(o) ? t('opt.' + o) : o);
     /** The settings of a node in one line: the model, what was written, and what was chosen other than automatic. */
@@ -3513,8 +3518,10 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           model = true;
           const list = engine.listFor(spec, p);
           const id = p[spec.key] || engine.defaultModel(list);
-          return (((models[list] || []).find((m) => m.id === id) || {}).name || id).split('/').pop();
+          return String(((models[list] || []).find((m) => m.id === id) || {}).name || id || '').split('/').pop();
         }
+        if (spec.key === 'options') return ''; // one of the branches would read like the answer
+        if (spec.kind === 'voice') return typeof p.voice === 'string' ? p.voice : '';
         if (spec.kind === 'textarea' || spec.kind === 'text') return (lines(p[spec.key])[0] || '').slice(0, 120);
         if (spec.kind === 'select') { const o = p[spec.key] || spec.options[0]; return ['auto', 'any'].includes(o) || (spec.key === 'count' && o === '1') ? '' : spec.key === 'count' ? tf(t, 'picturesN', { n: o }) : named(spec, o, t); }
         return spec.key === 'passScore' ? tf(t, 'threshold', { n: p.passScore ?? 70 }) : '';
@@ -3532,12 +3539,17 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       const foldable = hasShown(node) && (mod.params || []).length > 0;
       const [held, setHeld] = useState(false); // something is being typed here: what has the keyboard must not go away because a run ends
       const byHand = folds[node.id];
-      const open = !foldable || (byHand == null ? held : byHand);
+      const open = !foldable || props.choosing || (byHand == null ? held : byHand); // a list opened from here stays with its button
       const bodyRef = useRef(null);
       useEffect(() => {
         if (!held) return undefined;
-        const away = (e) => { if (!bodyRef.current || !bodyRef.current.contains(e.target)) setHeld(false); };
-        const on = ['pointerdown', 'focusin'];
+        let pressed = false; // in here: whatever takes the focus then, nothing may move away under the pointer
+        const away = (e) => {
+          const inside = !!bodyRef.current && bodyRef.current.contains(e.target);
+          if (e.type === 'keydown') pressed = false;
+          else if (e.type === 'pointerdown') { pressed = inside; if (!inside) setHeld(false); } else if (!inside && !pressed) setHeld(false);
+        };
+        const on = ['pointerdown', 'focusin', 'keydown'];
         on.forEach((x) => document.addEventListener(x, away, true));
         return () => on.forEach((x) => document.removeEventListener(x, away, true));
       }, [held]);
@@ -3603,7 +3615,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         ? h('textarea', {
           className: 'dic-textarea', autoFocus: true, value: node.text || '',
           onChange: (e) => props.engine.edit(node.id, { text: e.target.value }, `${node.id}:text`),
-          onBlur: props.onEndEdit,
+          onBlur: () => props.onEndEdit(),
           onPointerDown: (e) => e.stopPropagation(),
           onKeyDown: (e) => { e.stopPropagation(); if (e.key === 'Escape') e.currentTarget.blur(); },
           onFocus: (e) => { const el = e.currentTarget; el.setSelectionRange(el.value.length, el.value.length); },
@@ -3657,6 +3669,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const above = at.over != null && at.top + tall > room.clientHeight - 8 && at.over - tall >= 8;
         setPlace({ left: Math.max(8, Math.min(at.left, room.clientWidth - w - 8)), top: above ? at.over - tall : Math.max(8, Math.min(at.top, room.clientHeight - tall - 8)) });
       }, [at.left, at.top]);
+      useLayoutEffect(() => { ref.current.querySelector('input').focus({ preventScroll: true }); }, []);
       // Only the list scrolls: scrollIntoView would also move the page behind it.
       useLayoutEffect(() => {
         const list = ref.current && ref.current.querySelector('.dic-pick-list');
@@ -3676,7 +3689,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       let i = -1;
       return h('div', { ref, className: `dic-menu dic-pick-menu ${className || ''}`, style: { left: place.left, top: place.top }, onPointerDown: stop, onDoubleClick: stop, onKeyDown: key, onMouseDown: (e) => { if (!e.target.closest('input')) e.preventDefault(); } }, // typing goes on after a click beside the choices
         h('div', { className: 'dic-find' }, ICONS.search(14), h('input', {
-          autoFocus: true, value: query, placeholder: ask, 'aria-label': ask, role: 'combobox', 'aria-expanded': true, 'aria-controls': id, 'aria-activedescendant': items[on] ? `${id}-${on}` : undefined, autoComplete: 'off', spellCheck: false,
+          value: query, placeholder: ask, 'aria-label': ask, role: 'combobox', 'aria-expanded': true, 'aria-controls': id, 'aria-activedescendant': items[on] ? `${id}-${on}` : undefined, autoComplete: 'off', spellCheck: false,
           onChange: (e) => { setQuery(e.target.value); setActive(null); },
         })),
         h('div', { id, role: 'listbox', className: 'dic-pick-list', 'aria-label': ask },
@@ -3745,7 +3758,10 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const onWheel = (e) => {
           const zoom = e.ctrlKey || e.metaKey;
           if (zoom && e.target instanceof Element && e.target.closest('.dic-menu')) { e.preventDefault(); return; }
-          setMenu((m) => (m && m.choose ? null : m)); // it would stay behind while its node moves
+          if (el.querySelector('.dic-menu-choose') && !(e.target instanceof Element && e.target.closest('.dic-menu'))) { // it would stay behind while its node moves
+            el.focus({ preventScroll: true });
+            setMenu((m) => (m && m.choose ? null : m));
+          }
           if (!zoom && e.target instanceof Element) {
             if (e.target.closest('.dic-menu,.dic-veil')) return;
             let s = e.target.closest('textarea,.dic-scroll,select');
@@ -3899,7 +3915,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const notes = store.get().notes;
         if (!notes.length) { setDoc((d) => ({ ...d, view: { x: 80, y: 80, scale: 1 } })); return; }
         const bar = el.querySelector('.dic-toolbar');
-        setDoc((d) => ({ ...d, view: viewOf(boundsOf(notes), el.clientWidth, el.clientHeight, { top: bar.offsetTop + bar.offsetHeight + 16, left: 32, right: 32, bottom: 48 }) }));
+        setDoc((d) => ({ ...d, view: viewOf(boundsOf(notes), el.clientWidth, el.clientHeight, { top: bar.offsetTop + bar.offsetHeight + 56, left: 32, right: 32, bottom: 48 }) }));
       };
 
       const onRootPointerDown = (e) => {
@@ -3921,9 +3937,9 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       const onNodePointerDown = (e, node) => {
         if (e.button !== 0) return;
         e.stopPropagation();
-        setMenu(null);
-        if (editing === node.id) return;
         const on = (what) => e.target instanceof Element && !!e.target.closest(what);
+        if (!on('.dic-choose')) setMenu(null); // the click opens its list, or closes it
+        if (editing === node.id) return;
         const adding = e.shiftKey && !on(CONTROLS);
         if (editing) setEditing(null);
         const had = selected.includes(node.id);
@@ -4067,6 +4083,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         if (e.target instanceof Element && e.target.closest('textarea,select,input')) return;
         if (e.target instanceof Element && e.key !== 'Escape' && e.target.closest('.dic-menu')) return; // the menu item has the key
         if (e.target instanceof Element && e.key === 'Enter' && e.target.closest('button')) return;
+        if ((e.key === 'Delete' || e.key === 'Backspace') && e.target instanceof Element && e.target.closest('.dic-choose')) return; // meant for the choice
         if ((e.key === 'Delete' || e.key === 'Backspace') && (selected.length || selection.edge)) {
           e.preventDefault();
           if (selected.length) removeNodes(selected); else removeEdge(selection.edge);
@@ -4188,6 +4205,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       const common = {
         t, models, engine, connected, running, folds,
         onChoose: (button, id, key) => {
+          if (menu && menu.choose && menu.choose.id === id && menu.choose.key === key) { closeMenu(); return; }
           const [r, b] = [rootRef.current.getBoundingClientRect(), button.getBoundingClientRect()];
           engine.fold(id, true); // or its settings could be put away while one of them is being chosen
           setMenu({ choose: { id, key }, at: { left: b.left - r.left, top: b.bottom - r.top + 4, over: b.top - r.top - 4 } });
@@ -4243,7 +4261,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           key: node.id, node, ...common, linksOf, stand: stands.get(node.id).state,
           passing: typeOf(node) === 'condition' ? flowType(doc, node, 'true') : undefined,
           selected: selected.includes(node.id), alone: selected.length === 1 && selected[0] === node.id,
-          editing: editing === node.id,
+          editing: editing === node.id, choosing: !!(menu && menu.choose && menu.choose.id === node.id),
         })),
         box ? h('div', { className: 'dic-box', style: { left: box.left, top: box.top, width: box.right - box.left, height: box.bottom - box.top, borderWidth: 1 / view.scale, zIndex: topZ() + 1 } }) : null),
       // Not part of the canvas, so that it keeps its size and never ends up behind the toolbar or out of view.

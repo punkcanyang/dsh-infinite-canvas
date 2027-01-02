@@ -65,6 +65,18 @@ test('a wrong link from an older canvas is kept, and running says what is wrong 
   assert.deepEqual([c.get('c').status, c.get('i').status, c.get('i').error, c.calls.length], ['done', 'error', 'wrongInput', 0])
 })
 
+test('a copy of a wrong link stays with the right ones beside it', () => {
+  const edges = [['c', 'true', 'i', 'ref'], ['c', 'true', 'l', 'prompt'], ['n', 'text', 'c', 'value']]
+  for (const order of [edges, edges.slice().reverse()]) {
+    const c = make([note, cond(), pic, { id: 'l', type: 'llm', params: { model: 'm' } }], order)
+    const copy = T.readNodes(JSON.stringify(T.copyNodes(c.store.get(), ['n', 'c', 'i', 'l'])))
+    assert.deepEqual(copy.edges.map((e) => `${e.fromPort}>${e.toPort}`), order.map(([, a, , b]) => `${a}>${b}`))
+  }
+  const c = make([note, pic])
+  const clip = T.copyNodes(c.store.get(), ['n', 'i'])
+  assert.deepEqual(T.readNodes({ ...clip, edges: [{ from: 'n', fromPort: 'text', to: 'i', toPort: 'ref' }] }).edges, [], 'types that are plainly different are still left out')
+})
+
 test('a branch that was not taken is no wrong link', async () => {
   const c = make([note, { ...cond(), params: { op: 'empty' } }, pic], [['n', 'text', 'c', 'value'], ['c', 'true', 'i', 'ref']])
   await c.engine.runAll()
@@ -108,6 +120,7 @@ test('settings make room once there is something to show, and running again forg
   assert.equal(T.hasShown({ type: 'image', status: 'skipped', outputs: { image: { type: 'skip' } } }), false)
   assert.equal(T.hasShown({ type: 'input.image', outputs: {}, params: { url: 'x' } }), false)
   assert.equal(T.hasShown({ type: 'decision', status: 'manual', outputs: {} }), true)
+  assert.equal(T.hasShown({ type: 'decision', status: 'error', outputs: { __pending: { text: '?' } } }), false, 'asked again and failed: the question is no result')
 })
 
 test('the line that stands for the settings names the model, the text and what was chosen', () => {
@@ -120,6 +133,9 @@ test('the line that stands for the settings names the model, the text and what w
   assert.equal(brief('condition', { op: 'contains', operand: 'x' }), 'op.contains · x')
   assert.equal(brief('condition', { op: 'empty', operand: 'x' }), 'op.empty')
   assert.equal(brief('review', { model: 'a/b', criteria: 'clear | 2\nmore', audioModel: 'zz' }), 'b · threshold · clear | 2')
+  assert.equal(brief('decision', { model: 'm', question: 'ok?', options: 'yes\nno' }), 'm · ok?', 'a branch would read like the answer')
+  assert.equal(brief('speech', { model: 'local:say', voice: 'Anna', text: 'hi' }), 'local:say · Anna · hi')
+  for (const odd of [5, true, ['a'], { a: 1 }]) for (const type of ['image', 'llm', 'speech', 'decision']) assert.equal(typeof brief(type, { model: odd, voice: odd }), 'string', 'a file may hold anything')
 })
 
 test('a search finds every word, in either language, and lists nothing twice', () => {
@@ -156,7 +172,7 @@ test('models used last come first, whichever canvas they were chosen in', () => 
 
 test('voices are found in the same way', () => {
   const c = make([{ id: 's', type: 'speech', params: { model: 'local:say' } }])
-  const { groups, pick } = T.choicesOf(c.get('s'), 'voice', { voices: [{ id: 'Anna', lang: 'de_DE' }, { id: 'Tingting', lang: 'zh_CN' }, { id: 'Alex', lang: 'en_US' }] }, c.engine, t)
+  const { groups, pick } = T.choicesOf(c.get('s'), 'voice', { voices: [{ id: 'Anna', lang: 'de_DE' }, { id: 'Tingting', lang: 'zh_CN' }, { id: 'Alex', lang: 'en_US' }, { id: 'Anna', lang: 'de_DE' }] }, c.engine, t) // macOS lists some of its voices twice
   assert.deepEqual(groups.map((g) => g.items.map((x) => x.id)), [[''], ['Tingting'], ['Alex'], ['Anna']])
   pick('Tingting')
   assert.equal(c.get('s').params.voice, 'Tingting')
