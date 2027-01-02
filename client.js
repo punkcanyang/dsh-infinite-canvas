@@ -9,6 +9,8 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'infinite-canvas';
     const STORAGE_KEY = 'dsh-infinite-canvas:v1';
     const PREFS_KEY = 'dsh-infinite-canvas:prefs';
+    const RECENT_KEY = 'dsh-infinite-canvas:recent-models';
+    const RECENT_MODELS = 5;
     const API = '/api/infinite-canvas';
     const MIN_SCALE = 0.1;
     const MAX_SCALE = 4;
@@ -218,6 +220,10 @@ window.__ModuleLoader__.load({
     };
 
     const typeOf = (n) => n.type || 'note';
+    const TITLE_MAX = 80;
+    /** What a person called a node, or undefined. */
+    const soundTitle = (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, TITLE_MAX) : undefined);
+    const titleOf = (n, t) => soundTitle(n.title) || t('mod.' + typeOf(n));
     const modOf = (n) => MODULES[typeOf(n)] || MODULES.note;
     const lines = (s) => String(s || '').split('\n').map((x) => x.trim()).filter(Boolean);
     const inputsOf = (n) => modOf(n).inputs || [];
@@ -294,7 +300,10 @@ window.__ModuleLoader__.load({
         stopAll: '停止', addModule: '添加模块', runNode: '运行到此节点', stopNode: '停止',
         zoomIn: '放大', zoomOut: '缩小', resetZoom: '重置为 100%', fit: '适应内容',
         undo: '撤销', redo: '重做', duplicateNodes: '复制一份', selectedN: '已选 {n} 个节点', copiedN: '已复制 {n} 个节点', deleteNode: '删除', color: '颜色', resize: '调整大小', placeholder: '双击输入内容…',
-        hint: '双击空白处添加模块 · 从右侧输出口拖到左侧输入口连线 · 拖动空白处平移，按住 Shift 拖动框选 · ⌘/Ctrl + 滚轮缩放 · ⌘/Ctrl + Z 撤销 · 双击分页改名 · 分页 × 只关闭不删除，存档在「画布库」',
+        help: '操作说明',
+        hint: '双击空白处|添加模块\n从输出口拖到输入口|连线；拖到空白处，选一个能接上的模块\n拖动空白处|平移\n按住 Shift 拖动|框选\n⌘/Ctrl + 滚轮|缩放\n⌘/Ctrl + Z|撤销\n双击节点标题或分页|改名\n分页 ×|只关闭，不删除。存档在「画布库」',
+        renameHint: '双击改名', foldParams: '收起设置', showParams: '展开设置', picturesN: '{n} 张',
+        searchModels: '搜索模型…', searchVoices: '搜索音色…', recentModels: '最近使用', noChoices: '没有匹配的选项', searchModules: '搜索模块…', linkTo: '接到哪个模块？', noModules: '没有匹配的模块',
         welcome: '欢迎来到工作流画布 👋\n\n双击空白处添加模块；从节点右侧的彩色输出口拖到另一个节点左侧的输入口即可连线，颜色代表数据类型。\n点「运行工作流」从上游到下游依次执行；决策、条件节点会只放行被选中的分支。',
         loadingModels: '正在加载模型…', modelsError: '无法获取模型列表：{msg}', retry: '重试',
         upload: '上传', replace: '替换', record: '录音', stopRecord: '停止录音', uploading: '上传中…', micError: '无法使用麦克风：{msg}',
@@ -402,7 +411,10 @@ window.__ModuleLoader__.load({
         stopAll: 'Stop', addModule: 'Add module', runNode: 'Run up to this node', stopNode: 'Stop',
         zoomIn: 'Zoom in', zoomOut: 'Zoom out', resetZoom: 'Reset to 100%', fit: 'Fit content',
         undo: 'Undo', redo: 'Redo', duplicateNodes: 'Duplicate', selectedN: '{n} nodes selected', copiedN: 'Copied nodes: {n}', deleteNode: 'Delete', color: 'Color', resize: 'Resize', placeholder: 'Double-click to type…',
-        hint: 'Double-click empty space to add a module · Drag from an output port to an input port to connect · Drag empty space to pan, with Shift to select · ⌘/Ctrl + wheel to zoom · ⌘/Ctrl + Z to undo · Double-click a tab to rename · Closing a tab keeps the canvas in the Library',
+        help: 'How to use the canvas',
+        hint: 'Double-click empty space|Add a module\nDrag from an output to an input|Connect. Let go over empty space to choose a module that fits\nDrag empty space|Pan\nShift + drag|Select\n⌘/Ctrl + wheel|Zoom\n⌘/Ctrl + Z|Undo\nDouble-click a node title or a tab|Rename\n× on a tab|Closes it. The canvas stays in the Library',
+        renameHint: 'Double-click to rename', foldParams: 'Hide settings', showParams: 'Show settings', picturesN: '{n} pictures',
+        searchModels: 'Search models…', searchVoices: 'Search voices…', recentModels: 'Recently used', noChoices: 'Nothing matches', searchModules: 'Search modules…', linkTo: 'Connect to which module?', noModules: 'No module matches',
         welcome: 'Welcome to the workflow canvas 👋\n\nDouble-click empty space to add a module. Drag from a colored output port on the right of a node to an input port on the left of another; colors are data types.\nRun workflow executes upstream to downstream; decision and condition nodes only let the chosen branch through.',
         loadingModels: 'Loading models…', modelsError: 'Could not load models: {msg}', retry: 'Retry',
         upload: 'Upload', replace: 'Replace', record: 'Record', stopRecord: 'Stop recording', uploading: 'Uploading…', micError: 'Microphone unavailable: {msg}',
@@ -985,6 +997,7 @@ window.__ModuleLoader__.load({
         if (v && typeof v === 'object' && ('asked' in v || 'why' in v)) clean.outputs = { ...clean.outputs, image: soundImage(v) };
         if ((clean.params || {}).count !== undefined) clean.params = { ...clean.params, count: String(picturesOf(clean.params)) };
       }
+      if (n.title !== undefined) clean.title = soundTitle(n.title);
       if (n.results !== undefined) clean.results = soundResults(n.results);
       if (n.came !== undefined) clean.came = (soundResults([n.came]) || [])[0];
       if (n.pick !== undefined) clean.pick = soundPick(n.pick);
@@ -1017,7 +1030,7 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------ undo
 
     /** What a person can change about a node, besides its parameters. Everything else comes from runs, and undo leaves it alone. */
-    const EDITABLE = ['x', 'y', 'w', 'h', 'text', 'color'];
+    const EDITABLE = ['x', 'y', 'w', 'h', 'text', 'color', 'title'];
     const HISTORY = { steps: 100, pause: 1000 };
     const sameItems = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
@@ -1125,9 +1138,9 @@ window.__ModuleLoader__.load({
         to.push(step);
         return apply(step, side);
       }
-      /** Whether a step changed nothing but the settings or the text of this node. */
+      /** Whether a step changed nothing but the settings, the text or the name of this node. */
       const within = (step, id) => !step.order && !step.edges && step.fields.size === 1 && step.fields.has(id)
-        && Object.keys(step.fields.get(id)).every((k) => k === 'text' || k.startsWith('params.'));
+        && Object.keys(step.fields.get(id)).every((k) => k === 'text' || k === 'title' || k.startsWith('params.'));
 
       return {
         /**
@@ -1226,7 +1239,7 @@ window.__ModuleLoader__.load({
     /** Nodes as they go on the clipboard: what a person put into them and the links between them, no results. */
     function copyNodes(d, ids) {
       const notes = d.notes.filter((n) => ids.includes(n.id)).sort((a, b) => (a.z || 1) - (b.z || 1))
-        .map(({ id, type, x, y, w, h: height, text, color, params }) => ({ id, type: type || 'note', x, y, w, h: height, text, color, params }));
+        .map(({ id, type, x, y, w, h: height, text, color, title, params }) => ({ id, type: type || 'note', x, y, w, h: height, text, color, title: soundTitle(title), params }));
       const edges = d.edges.filter((e) => ids.includes(e.from) && ids.includes(e.to)).map(({ from, fromPort, to, toPort }) => ({ from, fromPort, to, toPort }));
       return { kind: CLIP_KIND, version: 1, notes, edges };
     }
@@ -1244,6 +1257,7 @@ window.__ModuleLoader__.load({
         const node = { id: uid(), type: n.type, x: num(n.x, 0), y: num(n.y, 0), w: num(n.w, w, 200, 4000), h: num(n.h, height, 120, 4000), status: 'idle', outputs: {} };
         if (n.type === 'note') Object.assign(node, { text: typeof n.text === 'string' ? n.text : '', color: typeof n.color === 'string' ? n.color : COLORS[0] });
         else {
+          if (soundTitle(n.title)) node.title = soundTitle(n.title);
           const known = new Set([...(MODULES[n.type].params || []).map((p) => p.key), ...(MODULES[n.type].source ? ['name'] : [])]);
           node.params = Object.fromEntries(Object.entries(n.params && typeof n.params === 'object' ? n.params : {}).filter(([k, v]) => known.has(k) && ['string', 'number', 'boolean'].includes(typeof v)));
         }
@@ -1406,6 +1420,7 @@ window.__ModuleLoader__.load({
 .dic-head{box-sizing:border-box;height:${HEAD_H}px;flex:none;display:flex;align-items:center;gap:8px;padding:0 8px 0 12px;font-weight:600;font-size:13px;border-bottom:1px solid var(--dsw-alias-border-l1)}
 .dic-head-icon{display:inline-flex;width:20px;height:20px;border-radius:6px;align-items:center;justify-content:center;color:#fff;flex:none}
 .dic-head-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dic-input.dic-title-input{height:24px;font-size:13px;font-weight:600;user-select:text;-webkit-user-select:text}
 .dic-pill{margin-left:auto;display:inline-flex;align-items:center;gap:5px;font-weight:400;font-size:11px;padding:2px 7px;border-radius:999px;
   background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);white-space:nowrap;max-width:45%;overflow:hidden;text-overflow:ellipsis}
 .dic-pill.st-done{color:var(--dsw-alias-state-success-primary)}
@@ -1436,6 +1451,11 @@ window.__ModuleLoader__.load({
 .dic-note .dic-dot{right:-7px;top:50%;border-color:var(--dsw-alias-bg-base)}
 .dic-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:7px;padding:10px 12px 14px;cursor:auto}
 .dic-body>*{flex-shrink:0}
+.dic-params{display:flex;flex-direction:column;gap:7px}
+.dic-fold{display:flex;align-items:center;gap:4px;width:100%;min-height:22px;padding:0 4px 0 0;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;text-align:left;cursor:pointer}
+.dic-fold:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2)}
+.dic-fold>svg{flex:none}
+.dic-fold>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dic-field{display:flex;flex-direction:column;gap:3px}
 .dic-field.dic-inline{flex-direction:row;align-items:center;gap:6px}
 .dic-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
@@ -1443,6 +1463,9 @@ window.__ModuleLoader__.load({
 .dic-select,.dic-input,.dic-area{box-sizing:border-box;font:inherit;font-size:12px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);
   border:1px solid var(--dsw-alias-border-l1);border-radius:7px;outline:none;user-select:text;-webkit-user-select:text;min-width:0}
 .dic-select{height:26px;padding:0 4px;cursor:pointer;flex:1}
+.dic-choose{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:0 3px 0 7px;text-align:left}
+.dic-choose>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dic-choose>svg{flex:none;color:var(--dsw-alias-label-secondary)}
 .dic-input{height:26px;padding:0 7px;flex:1}
 .dic-area{width:100%;padding:6px 8px;line-height:1.45;resize:vertical;cursor:text}
 .dic-select:focus,.dic-input:focus,.dic-area:focus{border-color:var(--dsw-alias-brand-primary)}
@@ -1540,11 +1563,17 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
 .dic-split>.dic-caret{border-radius:0 7px 7px 0;min-width:22px;padding:0 4px;border-left:1px solid color-mix(in srgb,currentColor 35%,transparent)}
 .dic-btn.dic-run.dic-quiet{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary)}
 .dic-btn.dic-run.dic-stopping{background:var(--dsw-alias-state-error-primary);color:#fff}
-.dic-btn:focus-visible,.dic-icon-btn:focus-visible,.dic-swatch:focus-visible,.dic-primary:focus-visible,.dic-ghost:focus-visible,.dic-menu-item:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dic-help-btn:focus-visible,.dic-fold:focus-visible,.dic-choose:focus-visible,.dic-btn:focus-visible,.dic-icon-btn:focus-visible,.dic-swatch:focus-visible,.dic-primary:focus-visible,.dic-ghost:focus-visible,.dic-menu-item:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 .dic-zoom{min-width:52px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}
 .dic-sep{width:1px;height:18px;background:var(--dsw-alias-border-l1);margin:0 2px}
-.dic-hint{position:absolute;left:12px;bottom:10px;z-index:10;font-size:12px;color:var(--dsw-alias-label-secondary);pointer-events:none;
-  background:var(--dsw-alias-bg-base);padding:2px 6px;border-radius:6px;opacity:.85}
+.dic-help-btn{position:absolute;left:12px;bottom:12px;z-index:10;width:28px;height:28px;padding:0;border-radius:50%;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);
+  color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;font-weight:600;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.08)}
+.dic-help-btn:hover,.dic-help-btn[aria-expanded=true]{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.dic-menu.dic-help{display:block;left:12px;bottom:48px;width:380px;max-width:calc(100% - 24px);max-height:calc(100% - 60px);padding:10px 14px;font-size:12px;line-height:1.5}
+.dic-help dl{margin:0;display:flex;flex-direction:column;gap:5px}
+.dic-help dl>div{display:flex;gap:12px}
+.dic-help dt{flex:none;width:136px;color:var(--dsw-alias-label-secondary)}
+.dic-help dd{margin:0;flex:1}
 .dic-toast{position:absolute;left:50%;top:60px;transform:translateX(-50%);z-index:30;padding:6px 12px;border-radius:8px;font-size:12px;
   background:var(--dsw-alias-bg-overlay);border:1px solid var(--dsw-alias-border-l1);box-shadow:0 6px 18px rgba(0,0,0,.15);color:var(--dsw-alias-label-primary)}
 .dic-menu{position:absolute;z-index:20;width:440px;padding:8px;border-radius:12px;background:var(--dsw-alias-bg-overlay);
@@ -1552,6 +1581,21 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
 .dic-menu{max-height:calc(100% - 16px);overflow-y:auto;box-sizing:border-box}
 .dic-menu.dic-menu-run{display:block;width:230px}
 .dic-menu-group{grid-column:span 1}
+.dic-menu.dic-pick-menu{display:flex;flex-direction:column;gap:6px;overflow:hidden;max-width:calc(100% - 16px)}
+.dic-find{flex:none;display:flex;align-items:center;gap:6px;height:30px;padding:0 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary)}
+.dic-find:focus-within{border-color:var(--dsw-alias-brand-primary)}
+.dic-find input{flex:1;min-width:0;height:100%;padding:0;border:none;outline:none;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;user-select:text;-webkit-user-select:text}
+.dic-pick-list{flex:1;min-height:0;overflow-y:auto}
+.dic-menu-modules .dic-pick-list{display:grid;grid-template-columns:1fr 1fr;gap:2px 10px;align-content:start}
+.dic-menu.dic-menu-choose{width:320px;padding-right:4px}
+.dic-menu-choose .dic-find{margin-right:4px}
+.dic-menu-choose .dic-pick-list{flex:none;height:300px;max-height:calc(100vh - 220px)}
+.dic-menu-choose .dic-menu-title{position:sticky;top:0;z-index:1;background:var(--dsw-alias-bg-overlay)}
+.dic-menu-choose .dic-menu-item{font-size:12px}
+.dic-menu-choose .dic-menu-item>span{flex:1;min-width:0;display:flex;align-items:baseline;gap:8px;overflow-wrap:anywhere}
+.dic-menu-choose .dic-menu-item small{margin:0 0 0 auto;flex:none}
+.dic-menu-item.dic-now{background:var(--dsw-alias-bg-layer-2)}
+.dic-menu-item.dic-chosen{color:var(--dsw-alias-brand-primary);font-weight:600}
 .dic-menu-title{font-size:11px;color:var(--dsw-alias-label-secondary);padding:6px 8px 2px;font-weight:600}
 .dic-menu-item{display:flex;align-items:center;gap:8px;width:100%;padding:5px 8px;border:none;border-radius:7px;background:transparent;
   color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;cursor:pointer;text-align:left}
@@ -1591,6 +1635,8 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       copy: (s) => svgIcon(s, [h('rect', { key: 'a', x: 8, y: 8, width: 12, height: 12, rx: 2 }), h('path', { key: 'b', d: 'M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3' })]),
       down: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M7 10l5 5 5-5' })]),
       left: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M14 7l-5 5 5 5' })]),
+      next: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M10 7l5 5-5 5' })]),
+      search: (s) => svgIcon(s, [h('circle', { key: 'a', cx: 10.5, cy: 10.5, r: 6 }), h('path', { key: 'b', d: 'M15 15l5 5' })]),
       right: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M10 7l5 5-5 5' })]),
       stop: (s) => svgIcon(s, [h('rect', { key: 'a', x: 6, y: 6, width: 12, height: 12, rx: 2, fill: 'currentColor' })]),
       plus: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M12 5v14M5 12h14' })]),
@@ -1616,6 +1662,10 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       let current = null;
       const runState = createStore(() => ({ running: false }));
       const confirm = createStore(() => null);
+      /** Whose settings have been opened or closed by hand: node id -> whether they are open. For as long as this window has the canvas, and not part of it. */
+      const folds = createStore(() => ({}));
+      const fold = (id, open) => folds.set((f) => ({ ...f, [id]: open }));
+      const letFold = (id) => folds.set((f) => { if (!(id in f)) return f; const { [id]: _, ...rest } = f; return rest; });
       /** Video nodes being waited for: node id -> AbortController. Whoever holds the entry may write the node. */
       const waits = new Map();
       /** Redos asked for by reviews, one at a time per generator. */
@@ -1650,7 +1700,13 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         for (const id of PREFERRED[list] || []) if (has(id)) return id;
         return items.length ? items[0].id : (PREFERRED[list] || [''])[0] || '';
       }
-      function rememberModel(list, model) { prefs[list] = model; writeJSON(PREFS_KEY, prefs); }
+      /** Other canvases and other windows write here too, so what is there is read again first. */
+      const stored = (key) => { const v = readJSON(key); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; };
+      const recentModels = (list) => { const v = stored(RECENT_KEY)[list]; return (Array.isArray(v) ? v : []).filter((x) => typeof x === 'string').slice(0, RECENT_MODELS); };
+      function rememberModel(list, model) {
+        writeJSON(PREFS_KEY, Object.assign(prefs, stored(PREFS_KEY), { [list]: model }));
+        writeJSON(RECENT_KEY, { ...stored(RECENT_KEY), [list]: [model, ...recentModels(list).filter((x) => x !== model)].slice(0, RECENT_MODELS) });
+      }
 
       let loading = null;
       function loadModels(force) {
@@ -2102,6 +2158,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const used = withModels(node);
         if (sig && sig === keyOf('video', used, standing(store.get()).get(id).inputs)) pin(id, used);
         setJob(id, rid, { aside: undefined });
+        letFold(id);
         update(id, { status: 'running', error: null, statusText: t('jobWaiting') });
         try {
           const video = await waitForJob(id, ac.signal, (statusText) => { if (mine()) update(id, { statusText }); });
@@ -2492,6 +2549,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           waits.set(id, own);
           if (runSignal.aborted) own.abort(); else runSignal.addEventListener('abort', forward, { once: true });
         }
+        letFold(id);
         update(id, (n) => ({ status: 'running', error: null, wasError: undefined, statusText: '', was: n.status === 'queued' ? n.was : n.status }));
         try {
           const runner = RUNNERS[type];
@@ -2898,7 +2956,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       return {
         update, edit, setParams, history, undo: (only) => travel(history.undo, only), redo: (only) => travel(history.redo, only), loadModels, defaultModel, rememberModel, listFor, uploadFile, moveLink, boardName, runAll, runChanged, runNode, askAll, askChanged, askNode, askAgain, answer, confirm, stop, dispose, connect, toast,
         hold, holds: () => held > 0, resumeJob, stopWaiting, discardJob, resolveReview, resolveDecision, pickVersion, pickImage, showResult, costOf,
-        runState, recover, isRunning: () => !!current,
+        runState, recover, isRunning: () => !!current, folds, fold, recentModels,
       };
     }
 
@@ -2912,7 +2970,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
 
     // ------------------------------------------------------------ fields
 
-    function ModelField({ spec, node, models, engine, t }) {
+    function ModelField({ spec, node, models, engine, t, onChoose }) {
       const p = node.params || {};
       const list = engine.listFor(spec, p);
       const value = p[spec.key] || engine.defaultModel(list);
@@ -2922,26 +2980,45 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           h('span', { className: 'dic-err', style: { flex: 1 } }, tf(t, 'modelsError', { msg: models.error })),
           h('button', { type: 'button', className: 'dic-ghost', onClick: () => engine.loadModels(true) }, t('retry')));
       }
-      const items = models[list] || [];
-      const groups = new Map();
-      for (const m of items) {
-        const provider = m.id.includes(':') ? m.id.split(':')[0] : m.id.split('/')[0];
-        if (!groups.has(provider)) groups.set(provider, []);
-        groups.get(provider).push(m);
-      }
-      const known = items.some((m) => m.id === value);
+      const model = (models[list] || []).find((m) => m.id === value);
       return h('div', { className: 'dic-field dic-inline' },
         h('span', { className: 'dic-label' }, t('param.' + spec.key)),
-        h('select', {
-          className: 'dic-select', value, title: value,
-          onChange: (e) => { engine.setParams(node.id, { [spec.key]: e.target.value }); engine.rememberModel(list, e.target.value); },
-        },
-        known || !value ? null : h('option', { value }, value),
-        [...groups.entries()].map(([provider, ms]) => h('optgroup', { key: provider, label: provider },
-          ms.map((m) => h('option', { key: m.id, value: m.id }, m.name))))));
+        h(ChooseButton, { node, spec, label: t('param.' + spec.key), text: model ? model.name : value, title: value, onChoose }));
     }
 
-    function VoiceField({ node, models, engine, t }) {
+    /** Looks like a select, but its choices are only put in the page once it is opened: there may be hundreds. */
+    function ChooseButton({ node, spec, label, text, title, onChoose }) {
+      return h('button', { type: 'button', className: 'dic-select dic-choose', 'data-param': spec.key, 'aria-haspopup': 'listbox', 'aria-label': `${label} ${text}`, title, onClick: (e) => onChoose(e.currentTarget, node.id, spec.key) },
+        h('span', null, text), ICONS.down(13));
+    }
+
+    /** What can be chosen for a setting with many choices, in groups, and what choosing one does. */
+    function choicesOf(node, key, models, engine, t) {
+      const spec = (modOf(node).params || []).find((s) => s.key === key);
+      const p = node.params || {};
+      const grouped = (items, of) => { const all = new Map(); for (const x of items) { const g = of(x); if (!all.has(g)) all.set(g, []); all.get(g).push(x); } return [...all.entries()]; };
+      if (spec.kind === 'voice') {
+        const rank = (v) => (v.lang.startsWith('zh') ? 0 : v.lang.startsWith('en') ? 1 : 2);
+        const voices = (models.voices || []).slice().sort((a, b) => rank(a) - rank(b) || a.lang.localeCompare(b.lang) || a.id.localeCompare(b.id));
+        return {
+          value: p.voice || '', ask: t('searchVoices'), pick: (id) => engine.setParams(node.id, { voice: id }),
+          groups: [{ id: '', items: [{ id: '', label: t('opt.systemVoice') }] }, ...grouped(voices, (v) => v.lang).map(([lang, vs]) => ({ id: lang, title: lang, items: vs.map((v) => ({ id: v.id, label: v.id, find: lang })) }))],
+        };
+      }
+      const list = engine.listFor(spec, p);
+      const items = models[list] || [];
+      const providerOf = (id) => (id.includes(':') ? id.split(':')[0] : id.split('/')[0]);
+      const recent = engine.recentModels(list).map((id) => items.find((m) => m.id === id)).filter(Boolean);
+      return {
+        value: p[key] || engine.defaultModel(list), ask: t('searchModels'), pick: (id) => { engine.setParams(node.id, { [key]: id }); engine.rememberModel(list, id); },
+        groups: [
+          ...(recent.length ? [{ id: ' recent', title: t('recentModels'), again: true, items: recent.map((m) => ({ id: m.id, label: m.name, sub: providerOf(m.id) })) }] : []),
+          ...grouped(items, (m) => providerOf(m.id)).map(([provider, ms]) => ({ id: provider, title: provider, items: ms.map((m) => ({ id: m.id, label: m.name, find: m.id })) })),
+        ],
+      };
+    }
+
+    function VoiceField({ spec, node, models, engine, t, onChoose }) {
       const p = node.params || {};
       const model = p.model || engine.defaultModel('tts');
       if (model !== 'local:say') {
@@ -2949,17 +3026,9 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           h('span', { className: 'dic-label' }, t('param.voice')),
           h('input', { className: 'dic-input', value: p.voice || '', placeholder: 'alloy', onChange: (e) => engine.setParams(node.id, { voice: e.target.value }) }));
       }
-      const voices = (models.voices || []).slice().sort((a, b) => {
-        const rank = (v) => (v.lang.startsWith('zh') ? 0 : v.lang.startsWith('en') ? 1 : 2);
-        return rank(a) - rank(b) || a.lang.localeCompare(b.lang) || a.id.localeCompare(b.id);
-      });
-      const byLang = new Map();
-      for (const v of voices) { if (!byLang.has(v.lang)) byLang.set(v.lang, []); byLang.get(v.lang).push(v); }
       return h('div', { className: 'dic-field dic-inline' },
         h('span', { className: 'dic-label' }, t('param.voice')),
-        h('select', { className: 'dic-select', value: p.voice || '', onChange: (e) => engine.setParams(node.id, { voice: e.target.value }) },
-          h('option', { value: '' }, t('opt.systemVoice')),
-          [...byLang.entries()].map(([lang, vs]) => h('optgroup', { key: lang, label: lang }, vs.map((v) => h('option', { key: v.id, value: v.id }, v.id))))));
+        h(ChooseButton, { node, spec, label: t('param.voice'), text: p.voice || t('opt.systemVoice'), onChoose }));
     }
 
     function UploadField({ spec, node, engine, t }) {
@@ -3035,18 +3104,17 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         error ? h('div', { className: 'dic-err' }, error) : null);
     }
 
-    function ParamField({ spec, node, models, engine, t }) {
+    function ParamField({ spec, node, models, engine, t, onChoose }) {
       const p = node.params || {};
       if (spec.show && !spec.show(p)) return null;
       const set = (v) => engine.setParams(node.id, { [spec.key]: v });
       const label = t('param.' + spec.key);
       const stop = (e) => e.stopPropagation();
       switch (spec.kind) {
-        case 'model': return h(ModelField, { spec, node, models, engine, t });
-        case 'voice': return h(VoiceField, { node, models, engine, t });
+        case 'model': return h(ModelField, { spec, node, models, engine, t, onChoose });
+        case 'voice': return h(VoiceField, { spec, node, models, engine, t, onChoose });
         case 'upload': return h(UploadField, { spec, node, engine, t });
         case 'select': {
-          const optLabel = (o) => (spec.named && spec.named.includes(o) ? t(`opt.${spec.key}.${o}`) : spec.key === 'op' ? t('op.' + o) : (o === 'auto' || o === 'any' || o === 'chat' || o === 'asr') ? t('opt.' + o) : o);
           return h('div', { className: 'dic-field dic-inline' },
             h('span', { className: 'dic-label' }, label),
             h('select', {
@@ -3056,7 +3124,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
                 if (spec.key === 'mode') engine.setParams(node.id, { mode: v, model: engine.defaultModel(v === 'asr' ? 'asr' : 'audio') });
                 else set(v);
               },
-            }, spec.options.map((o) => h('option', { key: o, value: o }, optLabel(o)))));
+            }, spec.options.map((o) => h('option', { key: o, value: o }, named(spec, o, t)))));
         }
         case 'number':
           return h('div', { className: 'dic-field dic-inline' },
@@ -3311,7 +3379,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       return h('div', { className: 'dic-field' },
         h('span', { className: 'dic-label' }, t('sort.' + port.id)),
         h('ol', { className: 'dic-order', ref: listRef }, links.map(({ e, up, value }, i) => {
-          const name = (up.params || {}).name || (value && value.type === 'text' ? toText(value).trim().split('\n')[0] : '') || (typeOf(up) === 'note' ? '' : String((up.params || {}).prompt || (up.params || {}).text || '').trim().split('\n')[0]) || t('mod.' + typeOf(up));
+          const name = soundTitle(up.title) || (up.params || {}).name || (value && value.type === 'text' ? toText(value).trim().split('\n')[0] : '') || (typeOf(up) === 'note' ? '' : String((up.params || {}).prompt || (up.params || {}).text || '').trim().split('\n')[0]) || t('mod.' + typeOf(up));
           return h('li', { key: e.id, className: held && held.id === e.id ? 'dic-held' : undefined },
             h('span', { className: 'dic-grip', title: t('dragToSort'), onPointerDown: (ev) => grab(ev, e.id) }, ICONS.grip(13)),
             h('span', { className: 'dic-order-n' }, i + 1),
@@ -3409,14 +3477,70 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       });
     }
 
+    const composing = (e) => e.nativeEvent.isComposing || e.keyCode === 229; // this key belongs to the input method
+
+    /** The name of a node while it is being changed. Written down as it is typed, as one step to undo. */
+    function TitleInput({ node, engine, t, onEnd }) {
+      const group = useRef({});
+      return h('input', {
+        className: 'dic-input dic-title-input', autoFocus: true, maxLength: TITLE_MAX, value: node.title || '', placeholder: t('mod.' + typeOf(node)), 'aria-label': t('rename'),
+        onFocus: (e) => e.currentTarget.select(),
+        onChange: (e) => engine.edit(node.id, { title: e.target.value || undefined }, group.current),
+        onBlur: () => onEnd(),
+        onKeyDown: (e) => {
+          e.stopPropagation();
+          if (composing(e) || (e.key !== 'Enter' && e.key !== 'Escape')) return;
+          e.preventDefault();
+          if (e.key === 'Escape') engine.history.cancel(group.current);
+          onEnd(true);
+        },
+      });
+    }
+
+    /** Whether a node has anything to show that its settings should make room for. */
+    const hasShown = (n) => !modOf(n).source && typeOf(n) !== 'note' && (n.status === 'manual' || Object.values(n.outputs || {}).some((v) => v && !isSkip(v)));
+
+    const named = (spec, o, t) => (spec.named && spec.named.includes(o) ? t(`opt.${spec.key}.${o}`) : spec.key === 'op' ? t('op.' + o) : ['auto', 'any', 'chat', 'asr'].includes(o) ? t('opt.' + o) : o);
+    /** The settings of a node in one line: the model, what was written, and what was chosen other than automatic. */
+    function briefOf(node, models, engine, t) {
+      const p = node.params || {};
+      let model = false;
+      return (modOf(node).params || []).map((spec) => {
+        if (spec.show && !spec.show(p)) return '';
+        if (spec.kind === 'model') {
+          if (model) return '';
+          model = true;
+          const list = engine.listFor(spec, p);
+          const id = p[spec.key] || engine.defaultModel(list);
+          return (((models[list] || []).find((m) => m.id === id) || {}).name || id).split('/').pop();
+        }
+        if (spec.kind === 'textarea' || spec.kind === 'text') return (lines(p[spec.key])[0] || '').slice(0, 120);
+        if (spec.kind === 'select') { const o = p[spec.key] || spec.options[0]; return ['auto', 'any'].includes(o) || (spec.key === 'count' && o === '1') ? '' : spec.key === 'count' ? tf(t, 'picturesN', { n: o }) : named(spec, o, t); }
+        return spec.key === 'passScore' ? tf(t, 'threshold', { n: p.passScore ?? 70 }) : '';
+      }).filter(Boolean).join(' · ');
+    }
+
     function ModuleNode(props) {
-      const { node, t, selected, alone, models, engine, connected, running, stand, linksOf, passing } = props;
+      const { node, t, selected, alone, models, engine, connected, running, stand, linksOf, passing, editing, folds } = props;
       const type = typeOf(node);
       const mod = modOf(node);
       const ins = inputsOf(node);
       const outs = outputsOf(node);
       const rows = portRows(node);
       const st = node.status || 'idle';
+      const foldable = hasShown(node) && (mod.params || []).length > 0;
+      const [held, setHeld] = useState(false); // something is being typed here: what has the keyboard must not go away because a run ends
+      const byHand = folds[node.id];
+      const open = !foldable || (byHand == null ? held : byHand);
+      const bodyRef = useRef(null);
+      useEffect(() => {
+        if (!held) return undefined;
+        const away = (e) => { if (!bodyRef.current || !bodyRef.current.contains(e.target)) setHeld(false); };
+        const on = ['pointerdown', 'focusin'];
+        on.forEach((x) => document.addEventListener(x, away, true));
+        return () => on.forEach((x) => document.removeEventListener(x, away, true));
+      }, [held]);
+      useLayoutEffect(() => { if (!open && bodyRef.current) bodyRef.current.scrollTop = 0; }, [open]);
       const another = stand === 'fresh' && ['done', 'error', 'interrupted'].includes(st) && MODEL_TYPES.includes(type); // nothing to catch up on: offer another version instead
       return h('div', {
         className: `dic-node dic-mod st-${st}` + (selected ? ' dic-sel' : ''),
@@ -3424,11 +3548,13 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         'data-id': node.id,
         onPointerDown: (e) => props.onPointerDownBody(e, node),
       },
-      alone ? h('div', { className: 'dic-node-bar', onPointerDown: (e) => e.stopPropagation() },
+      alone && !editing ? h('div', { className: 'dic-node-bar', onPointerDown: (e) => e.stopPropagation(), onDoubleClick: (e) => e.stopPropagation() },
+        h('button', { type: 'button', className: 'dic-icon-btn', title: t('rename'), 'aria-label': t('rename'), onClick: () => props.onEdit(node.id) }, ICON_EDIT(15)),
         h('button', { type: 'button', className: 'dic-icon-btn dic-danger', title: t('deleteNode'), 'aria-label': t('deleteNode'), onClick: () => props.onDelete(node.id) }, ICONS.trash(15))) : null,
       h('div', { className: 'dic-head' },
         h('span', { className: 'dic-head-icon', style: { background: mod.color } }, iconFor(type)(13)),
-        h('span', { className: 'dic-head-title' }, t('mod.' + type)),
+        editing ? h(TitleInput, { node, engine, t, onEnd: props.onEndEdit })
+          : h('span', { className: 'dic-head-title', title: [soundTitle(node.title), t('mod.' + type), t('renameHint')].filter(Boolean).join(' · '), onDoubleClick: () => props.onEdit(node.id) }, titleOf(node, t)),
         h(StatusPill, { node, stand, t }),
         mod.source ? null : h('button', {
           type: 'button', className: 'dic-icon-btn', title: t(another ? 'newResult' : 'runNode'), 'aria-label': t(another ? 'newResult' : 'runNode'), disabled: running,
@@ -3441,12 +3567,15 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         outs.map((port, i) => h('div', { key: 'o' + port.id, className: 'dic-port dic-pout', style: { top: PORT_PAD + i * ROW } },
           h('span', { className: 'dic-plabel' }, portLabel(node, port, t)),
           h(PortDot, { node, port, side: 'out', index: i, type: port.type === 'any' ? passing : port.type, connected: connected.has(`${node.id}:out:${port.id}`), onDown: props.onPortDown, t })))) : null,
-      h('div', { className: 'dic-body dic-scroll' },
-        ins.filter((port) => port.sort).map((port) => { const links = linksOf(node.id, port.id); return links.length > 1 ? h(LinkOrder, { key: port.id, node, port, links, engine, t }) : null; }),
-        (mod.params || []).map((spec) => h(ParamField, { key: spec.key, spec, node, models, engine, t })),
+      h('div', { ref: bodyRef, className: 'dic-body dic-scroll' },
+        foldable ? h('button', { type: 'button', className: 'dic-fold', 'aria-expanded': open, title: t(open ? 'foldParams' : 'showParams'), onClick: () => engine.fold(node.id, !open) },
+          (open ? ICONS.down : ICONS.next)(13), h('span', null, open ? t('foldParams') : briefOf(node, models, engine, t) || t('showParams'))) : null,
         node.error ? h('div', { className: 'dic-err' }, node.error) : null,
         node.job ? h(JobBar, { node, engine, running, t }) : null,
         st === 'manual' ? h(ManualBar, { node, engine, running, t }) : null,
+        open ? h('div', { className: 'dic-params', onFocus: () => setHeld(true) },
+          ins.filter((port) => port.sort).map((port) => { const links = linksOf(node.id, port.id); return links.length > 1 ? h(LinkOrder, { key: port.id, node, port, links, engine, t }) : null; }),
+          (mod.params || []).map((spec) => h(ParamField, { key: spec.key, spec, node, models, engine, t, onChoose: props.onChoose }))) : null,
         h(Outputs, { node, engine, running, t })),
       h('div', { className: 'dic-resize', title: t('resize'), onPointerDown: (e) => props.onPointerDownResize(e, node) }));
     }
@@ -3492,21 +3621,85 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
     const IS_MAC = typeof navigator !== 'undefined' && /Mac|iP(hone|ad|od)/.test(navigator.platform || '');
     const keyHint = (key) => (IS_MAC ? key.replace('Shift+', '⇧').replace('Mod+', '⌘') : key.replace('Mod+', 'Ctrl+'));
 
-    function ModuleMenu({ style, t, onPick }) {
-      const stop = (e) => e.stopPropagation();
+    const plain = (s) => String(s == null ? '' : s).normalize('NFKC').toLowerCase();
+    /** Of these groups, the items in which every word typed is found. */
+    function matching(groups, query) {
+      const words = plain(query).split(/\s+/).filter(Boolean);
+      if (!words.length) return groups;
+      const has = (x) => { const all = plain([x.label, x.sub, x.find, x.id].filter(Boolean).join(' ')); return words.every((w) => all.includes(w)); };
+      return groups.filter((g) => !g.again).map((g) => ({ ...g, items: g.items.filter(has) })).filter((g) => g.items.length); // what is listed a second time is found once
+    }
+    /** Which item Enter takes: while nothing is typed the one chosen now, else the first that has it in its name. */
+    function firstOf(items, query, value) {
+      const q = plain(query).trim();
+      const at = q ? items.findIndex((x) => plain(x.label).includes(q)) : items.findIndex((x) => x.id === value);
+      return Math.max(0, at);
+    }
+
+    /** A list to search and choose from. `at`: where it opens, in pixels on the page, with `over` the upper edge of what it belongs to. */
+    function PickMenu({ at, className, groups, value, ask, none, onPick, onClose }) {
+      const [query, setQuery] = useState('');
+      const [active, setActive] = useState(null);
+      const [place, setPlace] = useState(at);
       const ref = useRef(null);
-      const [top, setTop] = useState(style.top);
-      // Opened near the lower edge, it moves up until all of it can be seen.
-      useLayoutEffect(() => { const el = ref.current; const room = el && el.offsetParent; if (room) setTop(Math.max(8, Math.min(style.top, room.clientHeight - el.offsetHeight - 8))); }, [style.top]);
-      return h('div', { ref, className: 'dic-menu', role: 'menu', style: { ...style, top }, onPointerDown: stop, onDoubleClick: stop, onWheel: stop },
-        GROUPS.map(([group, types]) => h('div', { key: group, className: 'dic-menu-group' },
-          h('div', { className: 'dic-menu-title' }, t('group.' + group)),
-          types.map((type, i) => h('button', {
-            key: type, type: 'button', role: 'menuitem', className: 'dic-menu-item', autoFocus: group === 'input' && i === 0,
-            onClick: () => onPick(type),
-          },
-          h('span', { className: 'dic-head-icon', style: { background: MODULES[type].color } }, iconFor(type)(13)),
-          h('span', null, t('mod.' + type), h('small', null, t('desc.' + type))))))));
+      const id = useRef(`dic-${uid()}`).current;
+      const shown = matching(groups, query);
+      const items = shown.flatMap((g) => g.items);
+      const on = active == null ? firstOf(items, query, value) : Math.min(active, items.length - 1);
+      const stop = (e) => e.stopPropagation();
+      // Kept inside the page: above what it belongs to when there is no room below.
+      useLayoutEffect(() => {
+        const el = ref.current;
+        const room = el && el.offsetParent;
+        if (!room) return;
+        const [w, tall] = [el.offsetWidth, el.offsetHeight];
+        const above = at.over != null && at.top + tall > room.clientHeight - 8 && at.over - tall >= 8;
+        setPlace({ left: Math.max(8, Math.min(at.left, room.clientWidth - w - 8)), top: above ? at.over - tall : Math.max(8, Math.min(at.top, room.clientHeight - tall - 8)) });
+      }, [at.left, at.top]);
+      // Only the list scrolls: scrollIntoView would also move the page behind it.
+      useLayoutEffect(() => {
+        const list = ref.current && ref.current.querySelector('.dic-pick-list');
+        const el = list && list.querySelector('.dic-now');
+        if (!el) return;
+        const [a, b] = [list.getBoundingClientRect(), el.getBoundingClientRect()];
+        if (active == null) list.scrollTop = on ? list.scrollTop + b.top - a.top - (a.height - b.height) / 2 : 0;
+        else list.scrollTop += Math.min(0, b.top - a.top - 26) + Math.max(0, b.bottom - a.bottom);
+      }, [on, query]);
+      const key = (e) => {
+        e.stopPropagation();
+        if (composing(e)) return;
+        const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+        if (step) { if (items.length) setActive((on + step + items.length) % items.length); } else if (e.key === 'Enter') { if (items[on]) onPick(items[on].id); } else if (e.key === 'Escape' || e.key === 'Tab') onClose(); else return;
+        e.preventDefault();
+      };
+      let i = -1;
+      return h('div', { ref, className: `dic-menu dic-pick-menu ${className || ''}`, style: { left: place.left, top: place.top }, onPointerDown: stop, onDoubleClick: stop, onKeyDown: key, onMouseDown: (e) => { if (!e.target.closest('input')) e.preventDefault(); } }, // typing goes on after a click beside the choices
+        h('div', { className: 'dic-find' }, ICONS.search(14), h('input', {
+          autoFocus: true, value: query, placeholder: ask, 'aria-label': ask, role: 'combobox', 'aria-expanded': true, 'aria-controls': id, 'aria-activedescendant': items[on] ? `${id}-${on}` : undefined, autoComplete: 'off', spellCheck: false,
+          onChange: (e) => { setQuery(e.target.value); setActive(null); },
+        })),
+        h('div', { id, role: 'listbox', className: 'dic-pick-list', 'aria-label': ask },
+          items.length ? shown.map((g) => h('div', { key: g.id, role: 'group', 'aria-label': g.title, className: 'dic-menu-group' },
+            g.title ? h('div', { className: 'dic-menu-title' }, g.title) : null,
+            g.items.map((x) => {
+              i += 1;
+              const chosen = value !== undefined && x.id === value;
+              return h('button', { key: x.id, id: `${id}-${i}`, type: 'button', role: 'option', tabIndex: -1, 'aria-selected': chosen, 'data-item': x.id, className: 'dic-menu-item' + (i === on ? ' dic-now' : '') + (chosen ? ' dic-chosen' : ''), onClick: () => onPick(x.id) },
+                x.icon || null, h('span', null, x.label, x.sub ? h('small', null, x.sub) : null));
+            }))) : h('div', { className: 'dic-out-empty' }, none)));
+    }
+
+    /** The modules, or with `accepts` only those with an input that this type can be linked to. Found by their names in either language. */
+    const modulesFor = (accepts) => GROUPS.map(([group, types]) => [group, types.filter((type) => !accepts || portFor({ type }, accepts))]).filter(([, types]) => types.length);
+    function ModuleMenu({ at, accepts, t, onPick, onClose }) {
+      const groups = modulesFor(accepts).map(([group, types]) => ({
+        id: group, title: t('group.' + group),
+        items: types.map((type) => ({
+          id: type, label: t('mod.' + type), sub: t('desc.' + type), find: `${DICTS.zh['mod.' + type]} ${DICTS.en['mod.' + type]}`,
+          icon: h('span', { className: 'dic-head-icon', style: { background: MODULES[type].color } }, iconFor(type)(13)),
+        })),
+      }));
+      return h(PickMenu, { at, className: 'dic-menu-modules', groups, ask: t(accepts ? 'linkTo' : 'searchModules'), none: t('noModules'), onPick, onClose });
     }
 
     function CanvasPage({ t, store, modelStore, toastStore, engine }) {
@@ -3515,6 +3708,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       const toast = useSyncExternalStore(toastStore.subscribe, () => toastStore.get());
       const runState = useSyncExternalStore(engine.runState.subscribe, () => engine.runState.get());
       const ask = useSyncExternalStore(engine.confirm.subscribe, () => engine.confirm.get());
+      const folds = useSyncExternalStore(engine.folds.subscribe, () => engine.folds.get());
       const setDoc = store.set.bind(store);
       const [selection, setSelection] = useState(NOTHING);
       const [editing, setEditing] = useState(null);
@@ -3549,6 +3743,8 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         if (!el) return undefined;
         const onWheel = (e) => {
           const zoom = e.ctrlKey || e.metaKey;
+          if (zoom && e.target instanceof Element && e.target.closest('.dic-menu')) { e.preventDefault(); return; }
+          setMenu((m) => (m && m.choose ? null : m)); // it would stay behind while its node moves
           if (!zoom && e.target instanceof Element) {
             if (e.target.closest('.dic-menu,.dic-veil')) return;
             let s = e.target.closest('textarea,.dic-scroll,select');
@@ -3668,15 +3864,23 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         reveal(store.get().notes.filter((n) => (made.ids.length ? made.ids : made.near).includes(n.id)));
       };
 
-      const addNodeAt = (type, wx, wy) => {
+      /** With a `link`, the node is put where that was let go, and linked to it. Both are one step to undo. */
+      const addNodeAt = (type, wx, wy, link) => {
         const [w, hh] = MODULES[type].size;
+        const group = {};
+        const port = link && portFor({ type }, link.type);
         const node = { id: uid(), type, x: Math.round(wx - w / 2), y: Math.round(wy - 30), w, h: hh, z: topZ() + 1, status: 'idle', outputs: {} };
         if (type === 'note') { node.text = ''; node.color = COLORS[0]; } else {
           node.params = { ...(DEFAULT_PARAMS[type] || {}) };
           const modelSpec = (MODULES[type].params || []).find((s) => s.kind === 'model');
           if (modelSpec) node.params.model = engine.defaultModel(engine.listFor(modelSpec, node.params));
         }
-        engine.history.edit((d) => ({ ...d, notes: [...d.notes, node] }));
+        if (port) {
+          const end = inPortPos({ x: 0, y: 0 }, inputsOf(node).findIndex((p) => p.id === port.id));
+          Object.assign(node, { x: Math.round(wx - end.x), y: Math.round(wy - end.y) });
+        }
+        engine.history.edit((d) => ({ ...d, notes: [...d.notes, node] }), group);
+        if (port) engine.connect(link.id, link.port, node.id, port.id, group);
         select([node.id]);
         setEditing(type === 'note' ? node.id : null);
         setMenu(null);
@@ -3805,6 +4009,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         if (drag && drag.type === 'move' && !drag.moved && drag.clicked) select(drag.clicked);
         if (!drag || drag.type !== 'link' || !drag.moved) return;
         setLinkDraft(null);
+        if (e.type === 'pointercancel') return;
         const p = toWorld(e.clientX, e.clientY);
         const notes = store.get().notes;
         const radius = 16 / Math.min(1, store.get().view.scale);
@@ -3827,8 +4032,16 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
             else if (inputsOf(target).length) engine.toast(tf(t, 'badLink', { from: t('type.' + drag.from.type), to: [...new Set(inputsOf(target).map((x) => t('type.' + x.type)))].join(' / ') }));
           }
         }
-        if (!best) return;
         const { picked } = drag;
+        if (!best) {
+          // A new link let go over nothing: choose what it should lead to. One that was picked up has been removed.
+          const under = document.elementFromPoint(e.clientX, e.clientY);
+          if (!picked && under && (under === rootRef.current || under.closest('.dic-edges')) && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 24 && modulesFor(drag.from.type).length) {
+            const r = rootRef.current.getBoundingClientRect();
+            setMenu({ link: drag.from, sx: e.clientX - r.left, sy: e.clientY - r.top, wx: p.x, wy: p.y });
+          }
+          return;
+        }
         if (picked && picked.to === best.node.id && picked.toPort === best.port.id) engine.history.cancel(drag); // put back where it was
         else engine.connect(drag.from.id, drag.from.port, best.node.id, best.port.id, drag);
       };
@@ -3840,12 +4053,12 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const on = under && under.closest('.dic-node');
         if (on) {
           const node = store.get().notes.find((n) => n.id === on.dataset.id);
-          if (node && typeOf(node) === 'note' && !under.closest(`${CONTROLS},.dic-resize`)) { select([node.id]); setEditing(node.id); }
+          if (node && (typeOf(node) === 'note' || under.closest('.dic-head')) && !under.closest(`${CONTROLS},.dic-resize`)) { select([node.id]); setEditing(node.id); }
           return;
         }
         const r = rootRef.current.getBoundingClientRect();
         const p = toWorld(e.clientX, e.clientY);
-        setMenu({ sx: Math.max(8, Math.min(e.clientX - r.left, r.width - 450)), sy: Math.max(8, e.clientY - r.top), wx: p.x, wy: p.y });
+        setMenu({ sx: e.clientX - r.left, sy: e.clientY - r.top, wx: p.x, wy: p.y });
       };
 
       const onKeyDown = (e) => {
@@ -3882,6 +4095,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           const el = this.target();
           if (!el) return;
           const field = el.matches('textarea,input') ? el : null;
+          if (field && field.closest('.dic-menu')) return; // what is typed to search is not part of the canvas
           const key = e.key.toLowerCase();
           const does = key === 'z' ? () => travel(e.shiftKey ? engine.redo : engine.undo, field)
             : key === 'y' && !IS_MAC && !e.shiftKey ? () => travel(engine.redo, field)
@@ -3961,22 +4175,28 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       });
 
       let draftEl = null;
-      if (linkDraft) {
-        const a = byId.get(linkDraft.from.id);
-        if (a) draftEl = h('path', { className: 'dic-edge dic-live', d: curve(outPortPos(a, linkDraft.from.index), linkDraft), stroke: TYPE_COLORS[linkDraft.from.type] });
+      const draft = linkDraft || (menu && menu.link ? { from: menu.link, x: menu.wx, y: menu.wy } : null); // it stays while choosing what it should lead to
+      if (draft) {
+        const a = byId.get(draft.from.id);
+        if (a) draftEl = h('path', { className: 'dic-edge dic-live', d: curve(outPortPos(a, draft.from.index), draft), stroke: TYPE_COLORS[draft.from.type] });
       }
 
       const gridSize = GRID * view.scale;
       const stopBubble = (e) => e.stopPropagation();
       const running = runState.running;
       const common = {
-        t, models, engine, connected, running,
+        t, models, engine, connected, running, folds,
+        onChoose: (button, id, key) => {
+          const [r, b] = [rootRef.current.getBoundingClientRect(), button.getBoundingClientRect()];
+          engine.fold(id, true); // or its settings could be put away while one of them is being chosen
+          setMenu({ choose: { id, key }, at: { left: b.left - r.left, top: b.bottom - r.top + 4, over: b.top - r.top - 4 } });
+        },
         onPointerDownBody: onNodePointerDown,
         onPointerDownResize: onResizePointerDown,
         onPortDown,
         onDelete: (id) => removeNodes([id]),
         onEdit: (id) => { select([id]); setEditing(id); },
-        onEndEdit: () => setEditing(null),
+        onEndEdit: (byKey) => { setEditing(null); if (byKey) focusRoot(); },
       };
 
       const stands = standing(doc);
@@ -3984,6 +4204,14 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       const nodeOf = new Map(notes.map((n) => [n.id, n]));
       const linksOf = (id, port) => linksInto(doc, id, port).filter((e) => nodeOf.has(e.from)).map((e) => ({ e, up: nodeOf.get(e.from), value: valueFrom(nodeOf.get(e.from), e.fromPort) }));
       const steps = engine.history.can();
+      const choosing = menu && menu.choose && byId.get(menu.choose.id);
+      const choices = choosing && models.status === 'ready' ? choicesOf(choosing, menu.choose.key, models, engine, t) : null;
+      /** Close a menu and give the keyboard back to where it was opened from. */
+      const closeMenu = () => {
+        const button = menu && menu.choose && rootRef.current.querySelector(`[data-id="${menu.choose.id}"] [data-param="${menu.choose.key}"]`);
+        setMenu(null);
+        if (button) button.focus({ preventScroll: true }); else focusRoot();
+      };
       const barAt = (at, min, side, size) => Math.round(Math.max(min, Math.min(at, (rootRef.current ? rootRef.current[side] : 0) - size)));
       const many = selected.length > 1 && !box ? boundsOf(notes.filter((n) => selected.includes(n.id))) : null;
 
@@ -4027,8 +4255,13 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           type: 'button', role: 'menuitem', className: 'dic-menu-item', autoFocus: true,
           onClick: () => { setMenu(null); focusRoot(); engine.askAll(); },
         }, ICONS.again(15), h('span', null, t('rerunAll'), h('small', null, t('rerunAllHint'))))) : null,
-      menu && !menu.run ? h(ModuleMenu, { style: { left: menu.sx, top: menu.sy }, t, onPick: (type) => (menu.wx == null ? addNodeCenter(type) : addNodeAt(type, menu.wx, menu.wy)) }) : null,
-      h('div', { className: 'dic-toolbar', onPointerDown: stopBubble, onDoubleClick: stopBubble },
+      menu && menu.sx != null ? h(ModuleMenu, { key: `${menu.sx} ${menu.sy}`, at: { left: menu.sx, top: menu.sy }, accepts: menu.link && menu.link.type, t, onClose: closeMenu, onPick: (type) => (menu.wx == null ? addNodeCenter(type) : addNodeAt(type, menu.wx, menu.wy, menu.link)) }) : null,
+      choices ? h(PickMenu, { key: `${menu.choose.id} ${menu.choose.key}`, at: menu.at, className: 'dic-menu-choose', ...choices, none: t('noChoices'), onClose: closeMenu, onPick: (id) => { choices.pick(id); closeMenu(); } }) : null,
+      menu && menu.help ? h('div', { className: 'dic-menu dic-help', role: 'note', onPointerDown: stopBubble, onDoubleClick: stopBubble }, h('dl', null, t('hint').split('\n').map((line) => {
+        const [what, how] = line.split('|');
+        return h('div', { key: line }, h('dt', null, what), h('dd', null, how));
+      }))) : null,
+      h('div', { className: 'dic-toolbar', onPointerDown: (e) => { stopBubble(e); if (menu && menu.choose) setMenu(null); }, onDoubleClick: stopBubble },
         // One button that turns into Stop, so that it keeps the keyboard focus.
         h('div', { className: 'dic-split' },
           h('button', {
@@ -4044,7 +4277,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
             type: 'button', className: 'dic-btn dic-run dic-caret' + (todo.pending ? '' : ' dic-quiet'), title: t('moreRun'), 'aria-label': t('moreRun'), 'aria-haspopup': 'menu', 'aria-expanded': !!(menu && menu.run),
             onClick: () => setMenu(menu && menu.run ? null : { run: true }),
           }, ICONS.down(13))),
-        h('button', { type: 'button', className: 'dic-btn', 'aria-haspopup': 'menu', onClick: () => setMenu(menu && !menu.run && menu.wx == null ? null : { sx: 12, sy: 56 }) }, ICONS.plus(15), t('addModule')),
+        h('button', { type: 'button', className: 'dic-btn', 'aria-haspopup': 'menu', 'aria-expanded': !!(menu && menu.sx != null && menu.wx == null), onClick: () => setMenu(menu && menu.sx != null && menu.wx == null ? null : { sx: 12, sy: 56 }) }, ICONS.plus(15), t('addModule')),
         h('span', { className: 'dic-sep' }),
         h('button', { type: 'button', className: 'dic-btn', disabled: !steps.undo, onClick: () => travel(engine.undo), title: `${t('undo')} ${keyHint('Mod+Z')}`, 'aria-label': t('undo') }, ICONS.undo(15)),
         h('button', { type: 'button', className: 'dic-btn', disabled: !steps.redo, onClick: () => travel(engine.redo), title: `${t('redo')} ${keyHint('Shift+Mod+Z')}`, 'aria-label': t('redo') }, ICONS.redo(15)),
@@ -4054,7 +4287,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         h('button', { type: 'button', className: 'dic-btn', onClick: () => zoomBy(1.2), title: t('zoomIn'), 'aria-label': t('zoomIn') }, ICONS.plus(15)),
         h('button', { type: 'button', className: 'dic-btn', onClick: fit, title: t('fit'), 'aria-label': t('fit') }, ICONS.fit(15))),
       toast && toast.msg ? h('div', { className: 'dic-toast', role: 'status' }, toast.msg) : null,
-      h('div', { className: 'dic-hint' }, t('hint')),
+      h('button', { type: 'button', className: 'dic-help-btn', title: t('help'), 'aria-label': t('help'), 'aria-expanded': !!(menu && menu.help), onPointerDown: stopBubble, onDoubleClick: stopBubble, onClick: () => setMenu(menu && menu.help ? null : { help: true }) }, '?'),
       ask ? h(ConfirmRun, { ask, engine, t }) : null);
     }
 
@@ -4579,7 +4812,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         onBlur: commit,
         onFocus: (e) => e.currentTarget.select(),
         onClick: (e) => e.stopPropagation(),
-        onKeyDown: (e) => { e.stopPropagation(); if (e.key === 'Enter') commit(); else if (e.key === 'Escape') { done.current = true; onCancel(); } },
+        onKeyDown: (e) => { e.stopPropagation(); if (composing(e)) return; if (e.key === 'Enter') commit(); else if (e.key === 'Escape') { done.current = true; onCancel(); } },
       });
     }
 
@@ -4811,7 +5044,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
     // ------------------------------------------------------------ plugin
 
     if (typeof window !== 'undefined' && window.__IC_TEST__) {
-      window.__IC_TEST__ = { createEngine, createStore, createBoards, migrate, MODULES, outputsOf, inputsOf, compatible, setLimits, withoutRuns, normalizeDoc, standing, outline, summary, POLL, HISTORY, FETCHED, changesIn, copyNodes, readNodes, resultsOf, chosenOf, Pictures, ConfirmRun, nameOf };
+      window.__IC_TEST__ = { createEngine, createStore, createBoards, migrate, MODULES, outputsOf, inputsOf, compatible, setLimits, withoutRuns, normalizeDoc, standing, outline, summary, POLL, HISTORY, FETCHED, changesIn, copyNodes, readNodes, resultsOf, chosenOf, Pictures, ConfirmRun, nameOf, flowType, misfit, portFor, viewOf, matching, firstOf, modulesFor, hasShown, briefOf, choicesOf, titleOf };
     }
 
     return {
