@@ -543,7 +543,14 @@ window.__ModuleLoader__.load({
       const list = resultsOf(n);
       const at = list.findIndex((r) => mediaId(r.value) === mediaId(next.value));
       const all = trimmed(at >= 0 ? list.map((r, i) => (i === at ? next : r)) : again ? [next, ...list] : [...list, next], next);
-      return { ...n, outputs: { image: next.value }, key: next.key, batch: next.batch, pick: next.pick, results: all.length > 1 ? all : undefined };
+      return { ...n, outputs: { image: next.value }, key: next.key, batch: next.batch, pick: next.pick, home: undefined, results: all.length > 1 ? all : undefined };
+    }
+    /** An image node whose run was cut short, with the pictures that had come. They have been paid for, so they are kept, but without taking the place of what the node gives out. */
+    function withCame({ came, ...n }) {
+      if (!came) return n;
+      const list = resultsOf(n);
+      const now = mediaId((n.outputs || {}).image);
+      return list.length && now ? { ...n, results: trimmed([...list, came], came, list.find((r) => mediaId(r.value) === now)) } : { ...withResult(n, came), was: n.was === 'skipped' ? undefined : n.was };
     }
     /** Whether an image node has several pictures, none of which a person has chosen. A review of them may still change which one is passed on. */
     const isOpen = (n) => typeOf(n) === 'image' && urlsOf([(n.outputs || {}).image]).length > 1 && !(n.pick && n.pick.byHand && chosenOf(n) === n.pick.url);
@@ -572,9 +579,9 @@ window.__ModuleLoader__.load({
       return list.length ? list : [{ ...r, url: mediaId(judgedBy(typeOf(node), r)[0]), from: judgedBy(typeOf(node), r)[0], key: node.key }];
     }
     /** What to call one of the things a review has judged: versions of one thing, or pictures, which have the same number here as on the node that made them. */
-    function nameOf(v, i, t) {
+    function nameOf(v, i, t, list) {
       const urls = (v.from || {}).urls || [];
-      if (urls.length < 2) return tf(t, v.from ? 'versionN' : 'pictureN', { n: v.n || i + 1 });
+      if (!urls.length || !list.some((x) => ((x.from || {}).urls || []).length > 1)) return tf(t, v.from ? 'versionN' : 'pictureN', { n: v.n || i + 1 });
       return tf(t, v.round > 1 ? 'roundPicture' : 'pictureN', { r: v.round, n: urls.indexOf(v.url) + 1 });
     }
     /** Requirements that are measured. Absent when there are none, so that reviews made before they existed still count. */
@@ -683,6 +690,12 @@ window.__ModuleLoader__.load({
     function isAbove(all, id, of, seen = new Set()) {
       return all.get(of).ups.some((x) => x === id || (!seen.has(x) && (seen.add(x), isAbove(all, id, x, seen))));
     }
+    /** The image nodes whose chosen picture this node is made from. */
+    function chosenFor(d, id) {
+      const byId = new Map(d.notes.map((n) => [n.id, n]));
+      const own = sourceOf(d, id);
+      return [...new Set(d.edges.filter((e) => e.to === id && !(REVIEWED[typeOf(byId.get(id))] === 'image' && e.toPort === 'image' && typeOf(byId.get(e.from) || {}) === 'image')).map((e) => (typeOf(byId.get(e.from) || {}) === 'review.image' ? sourceOf(d, e.from) : e.from)))].filter((x) => x && x !== own && byId.has(x) && typeOf(byId.get(x)) === 'image');
+    }
     /**
      * Whether a review that may have this generator run again reads what another review says about the same thing.
      * Each new version then changes what it is asked, and a version put back changes it once more, so nothing is chosen here: the newest version stays.
@@ -771,8 +784,8 @@ window.__ModuleLoader__.load({
       const whole = targets.length !== 1 || force === true;
       const acts = new Map();
       /** Pictures that a review has asked a person about: what else uses them waits for the answer, or it would be made from one of them now and from another later. */
-      const unanswered = (id) => whole && all.get(id).ups.some((src) => isOpen(all.get(src).node) && d.notes.some((r) => r.id !== id && targets.includes(r.id) && typeOf(r) === 'review.image' && r.status === 'manual'
-        && sourceOf(d, r.id) === src && !isAbove(all, id, r.id) && visit(r.id) === 'hold'));
+      const unanswered = (id) => whole && chosenFor(d, id).some((src) => isOpen(all.get(src).node) && d.notes.some((r) => r.id !== id && targets.includes(r.id) && typeOf(r) === 'review.image'
+        && sourceOf(d, r.id) === src && !isAbove(all, id, r.id) && ['hold', 'blocked'].includes(visit(r.id))));
       const touched = new Set(); // uses a video or picture that a review may have redone
       const visit = (id) => {
         if (acts.has(id)) return acts.get(id);
@@ -792,7 +805,7 @@ window.__ModuleLoader__.load({
           else if (forced || !info.holds) act = 'run';
           else if (touched.has(id) || ups.some((a) => a === 'run' || a === 'check')) act = 'check';
           else act = node.status === 'manual' ? 'hold' : 'reuse';
-          if ((act === 'run' || act === 'check') && sourceOf(d, id) === null && unanswered(id)) act = 'blocked';
+          if (act !== 'hold' && act !== 'blocked' && unanswered(id)) act = 'blocked';
         }
         acts.set(id, act);
         return act;
@@ -877,7 +890,7 @@ window.__ModuleLoader__.load({
     const MODEL_TYPES = ['llm', 'image', 'video', 'speech', 'stt', 'embed', 'rerank', 'review', 'review.image', 'decision'];
     const redoLimit = (p) => (p.autoRetry ? Math.min(5, Math.max(1, Math.round(Number(p.maxRetries) || 1))) : 0);
     /** A copy of a canvas must not claim the original's video jobs or half-finished runs. */
-    const withoutRuns = (doc) => ({ ...doc, notes: doc.notes.map(({ job, feedback, streaming, was, wasError, ...n }) => (job || n.status === 'running' || n.status === 'queued' ? { ...n, status: resting({ ...n, was }), statusText: '', error: null } : n)) });
+    const withoutRuns = (doc) => ({ ...doc, notes: doc.notes.map(withCame).map(({ job, feedback, streaming, was, wasError, ...n }) => (job || n.status === 'running' || n.status === 'queued' ? { ...n, status: resting({ ...n, was }), statusText: '', error: null } : n)) });
 
     /** Only files this plugin stored itself. A canvas file from someone else must not make the browser call other sites. */
     const OWN_MEDIA = /^\/api\/infinite-canvas\/media\/[\w.-]+$/;
@@ -930,7 +943,9 @@ window.__ModuleLoader__.load({
         if ((clean.params || {}).count !== undefined) clean.params = { ...clean.params, count: String(picturesOf(clean.params)) };
       }
       if (n.results !== undefined) clean.results = soundResults(n.results);
+      if (n.came !== undefined) clean.came = (soundResults([n.came]) || [])[0];
       if (n.pick !== undefined) clean.pick = soundPick(n.pick);
+      if (n.home !== undefined) clean.home = (soundPick({ url: n.home }) || {}).url;
       if (!ownMediaOnly(n.outputs)) Object.assign(clean, { outputs: {}, key: undefined, status: 'idle', error: null });
       return clean;
     };
@@ -1631,7 +1646,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           : [tf(t, 'audioLevels', { mean: a.meanVolume ?? '?', max: a.maxVolume ?? '?', silence: a.silenceSeconds ?? '?' }), a.transcript ? `${t('port.transcript')}：${a.transcript}` : ''].filter(Boolean).join('\n');
         const measured = (r.checks || []).map((c) => `${c.ok == null ? '?' : c.ok ? '✓' : '✗'} [!] ${checkText(c)}`);
         const all = (r.versions || []).filter((v) => v.asked === r.asked);
-        const scores = all.length > 1 ? tf(t, 'versionScores', { list: all.map((v, i) => `${nameOf(v, i, t)} ${v.score == null ? '?' : v.score}`).join(t('listSep')), one: nameOf(r, all.findIndex((v) => v.url === r.url), t) }) : '';
+        const scores = all.length > 1 ? tf(t, 'versionScores', { list: all.map((v, i) => `${nameOf(v, i, t, all)} ${v.score == null ? '?' : v.score}`).join(t('listSep')), one: nameOf(r, all.findIndex((v) => v.url === r.url), t, all) }) : '';
         const rows = (r.criteria || []).map((c) => `${c.score == null ? '?' : c.score >= 6 ? '✓' : '✗'} ${c.must ? '[!] ' : ''}${c.text}（${c.score == null ? t('notRated') : `${c.score}/10`}）${c.comment ? `：${c.comment}` : ''}`);
         return [head, scores, audioLine, '', ...measured, ...rows, r.summary ? `\n${r.summary}` : '', r.suggestions && !r.pass ? `\n${tf(t, 'suggestions', { text: r.suggestions })}` : ''].filter((x) => x !== '').join('\n');
       }
@@ -1686,10 +1701,23 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const same = versionsOf(n).filter((v) => v.key && v.from && v.url === url);
         return same.length ? [[n.id, same.find((v) => v.picked) || bestOf(same)]] : [];
       }));
+      /** A person turned down one of several pictures: an earlier choice of it, made by hand, no longer stands, unless they passed it in another review. */
+      const unchoose = (id, v) => {
+        const src = sourceAbove(id);
+        if (!src || ((v.from || {}).urls || []).length < 2) return;
+        if (store.get().notes.some((n) => n.id !== id && isReview(n) && sourceAbove(n.id) === src && versionsOf(n).some((x) => x.url === v.url && x.byHand && x.pass))) return;
+        const off = (x) => { if (x.url !== v.url) return x; const { picked, ...rest } = x; return rest; };
+        store.set((d) => ({ ...d, notes: d.notes.map((n) => {
+          if (n.id === src) return n.pick && n.pick.url === v.url ? { ...n, pick: { url: v.url } } : n;
+          const r = (n.outputs || {}).__review;
+          if (!r || !isReview(n) || sourceOf(d, n.id) !== src) return n;
+          return { ...n, outputs: { ...n.outputs, __review: Array.isArray(r.versions) ? { ...off(r), versions: r.versions.map(off) } : off(r) } };
+        }) }));
+      };
       /** Note which version a person wants, in every review of the same thing, in place of any earlier choice. `id` is one of these reviews, or what they judge. */
       const markChosen = (id, v) => store.set((d) => {
         const src = isReview(find(id)) ? sourceOf(d, id) : id;
-        const same = (n, x) => x.url === v.url && (n.id === id || (!!v.from && !!x.from));
+        const same = (n, x) => !!v.url && x.url === v.url && (n.id === id || (!!v.from && !!x.from));
         const mark = (n, { picked, ...x }) => (same(n, x) ? { ...x, picked: true } : x);
         return { ...d, notes: d.notes.map((n) => {
           const r = (n.outputs || {}).__review;
@@ -1746,7 +1774,8 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const settled = (url, picks) => url === now && [...picks.keys()].every((id) => find(id).outputs.__review.url === url);
         // What a person picked or passed last stays, unless a later version satisfies every review.
         const lists = reviews.map((n) => versionsOf(n).filter((v) => v.from && v.made && ofBatch(gen, v))).filter((x) => x.length);
-        const chosen = lists.flat().find((v) => v.picked);
+        const own = typeOf(gen) === 'image' && urlsOf([(gen.outputs || {}).image]).length > 1 && !isOpen(gen) ? { url: now, from: gen.outputs.image, made: gen.key } : null;
+        const chosen = own || lists.flat().find((v) => v.picked);
         if (chosen) {
           const place = (list, v) => list.findIndex((x) => mediaId(x.from) === mediaId(v.from));
           const later = best && lists.some((list) => place(list, chosen) >= 0 && place(list, best) > place(list, chosen));
@@ -1764,13 +1793,17 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           const open = urls.map((url) => ({ url, from: gen.outputs.image, made: gen.key, picks: new Map(voters.map((x) => [x.id, x.looked.find((v) => v.url === url && mediaId(v.from) === made && v.key)])) }))
             .map((x) => ({ ...x, said: [...x.picks.values()] })).filter((x) => x.said.every(Boolean) && (!shared || (count(x, 'manual') && !count(x, 'fail'))));
           const total = (x) => x.said.reduce((n, v) => n + (v.score || 0), 0);
-          const more = (x, y) => count(x, 'fail') - count(y, 'fail') || count(y, 'pass') - count(x, 'pass') || total(y) - total(x);
+          const refused = (x) => x.said.filter((v) => v.byHand && !v.pass).length; // by a person, which weighs more than any score
+          const more = (x, y) => refused(x) - refused(y) || count(x, 'fail') - count(y, 'fail') || count(y, 'pass') - count(x, 'pass') || total(y) - total(x);
           if (open.length) {
             const ask = open.reduce((x, y) => (more(x, y) > 0 ? y : x));
             if (!settled(ask.url, ask.picks)) putBack(src, ask, ask.picks);
             return;
           }
         }
+        // A review that reads something made from the picture chosen before would be asked anew each time another one is: that one stays while it will do.
+        const kept = gen.pick && gen.pick.url === now && urls.length > 1 && takes.find((x) => x.url === now && x.passes === voters.length);
+        if (kept && !failed.length && reviews.some((n) => all.get(n.id).ups.some((x) => x !== src && isAbove(all, src, x)))) { if (!settled(now, kept.picks)) putBack(src, kept, kept.picks); return; }
         if (best && !failed.length && !settled(best.url, best.picks)) putBack(src, best, best.picks);
       }
 
@@ -1780,7 +1813,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
        * A review that reads another one's report comes after that one has chosen among several pictures, and stands for the same picture, as far as it has judged it.
        * Having the earlier one change its mind would change its report, and so what this one was asked. Where none has chosen yet, this one does.
        */
-      function follow(id) {
+      function follow(id, later = () => false) {
         const d = store.get();
         const node = find(id);
         const src = sourceAbove(id);
@@ -1793,18 +1826,27 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const url = led ? chosenOf(gen) : node.outputs.__review.url;
         if (!led) update(src, { pick: { url } });
         const v = versionsOf(node).find((x) => x.url === url && x.key);
-        if (v && node.outputs.__review.url !== url && !d.notes.some((n) => isReview(n) && reviewsAbove(d, all, n.id).some((x) => x.id === id))) update(id, (n) => withVersion(n, v));
+        if (v && node.outputs.__review.url !== url && !d.notes.some((n) => isReview(n) && reviewsAbove(d, all, n.id).some((x) => x.id === id) && !later(n.id))) update(id, (n) => withVersion(n, v));
       }
-      /** A review that is linked again, or came back with an undo, may stand for another picture than the one that has been chosen since. */
-      function rejoin() {
+      /** A review that is linked again, or came back with an undo, may stand for another picture than the one that has been chosen since. And before a run (`before`): one that held the choice up may be gone. */
+      function rejoin(before) {
         if (current) return;
         const all = standing(store.get());
         for (const gen of store.get().notes) {
           if (typeOf(gen) !== 'image' || isBusy(gen) || urlsOf([(gen.outputs || {}).image]).length < 2) continue;
-          const apart = store.get().notes.filter((n) => typeOf(n) === 'review.image' && n.status === 'done' && (n.outputs || {}).__review && sourceAbove(n.id) === gen.id && all.get(n.id).state === 'fresh'
+          const apart = store.get().notes.filter((n) => typeOf(n) === 'review.image' && (n.outputs || {}).__review && sourceAbove(n.id) === gen.id && (n.status === 'done' ? all.get(n.id).state === 'fresh' : !isOpen(gen) && !isBusy(n) && all.get(n.id).holds)
             && mediaId(judgedBy('review.image', n.outputs.__review)[0]) === mediaId(gen.outputs.image) && n.outputs.__review.url !== chosenOf(gen));
-          if (!apart.length) continue;
-          if (isOpen(gen)) { choose(gen.id, []); continue; }
+          if (!apart.length || (before && !isOpen(gen))) continue;
+          if (isOpen(gen)) {
+            const d = store.get();
+            const linked = d.notes.filter((n) => isReview(n) && sourceAbove(n.id) === gen.id);
+            const first = linked.filter((n) => !reviewsAbove(d, all, n.id).length);
+            if (first.length === linked.length) choose(gen.id, []);
+            // Where one reads the report of another, that one has chosen; moving it would change what was asked.
+            else if (first.length === 1 && apart.includes(first[0]) && first[0].outputs.__review.pass) update(gen.id, { pick: { url: first[0].outputs.__review.url } });
+            else if (!apart.some((n) => first.includes(n))) for (const n of apart) follow(n.id);
+            continue;
+          }
           const url = chosenOf(gen);
           markChosen(gen.id, { url, from: gen.outputs.image });
           const picks = saidOf(apart.map((n) => find(n.id)), url);
@@ -1848,10 +1890,15 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       function giveOut(id, result) {
         const node = find(id);
         if (current || isBusy(node)) { toast(t('afterRun')); return; }
+        const reviews = store.get().notes.filter((n) => sourceAbove(n.id) === id && !isBusy(n) && (n.outputs || {}).__review);
+        const was = chosenOf(node);
+        // Where the reviews had left it. Looking at other results and coming back there is not a choice.
+        const home = node.home || (!(node.pick && node.pick.byHand) && !reviews.some((n) => versionsOf(n).some((v) => v.picked && v.url === was)) ? was : undefined);
         update(id, (n) => ({ ...withResult(n, result, true), status: 'done', error: null, statusText: '' }));
         const url = chosenOf(find(id));
-        const reviews = store.get().notes.filter((n) => sourceAbove(n.id) === id && !isBusy(n) && (n.outputs || {}).__review);
-        markChosen(id, { url, from: result.value });
+        const back = url === home && !(result.pick && result.pick.byHand);
+        update(id, { home: back ? undefined : home });
+        markChosen(id, back ? {} : { url, from: result.value });
         const picks = saidOf(reviews.map((n) => find(n.id)), url);
         store.set((d) => ({ ...d, notes: d.notes.map((n) => (picks.has(n.id) ? withVersion(n, picks.get(n.id)) : n)) }));
       }
@@ -1991,7 +2038,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const v = { ...shown, verdict: pass ? 'pass' : 'fail', pass, byHand: true, key: info.key };
         const versions = Array.isArray(r.versions) ? r.versions.map((x) => (x === shown ? v : x)) : undefined;
         update(id, (n) => withVersion({ ...n, outputs: { ...n.outputs, __review: { ...r, versions } } }, v));
-        if (pass) markChosen(id, v);
+        if (pass) markChosen(id, v); else unchoose(id, v);
         // Of several pictures, the one passed by a person is the one to go on with, wherever they are used. After one is turned down, the next that could not be judged is shown, or the best of the others goes on.
         const gen = find(sourceAbove(id));
         if (gen && typeOf(gen) === 'image' && !isBusy(gen) && v.made && ((v.from || {}).urls || []).length > 1 && mediaId(v.from) === mediaId((gen.outputs || {}).image)) {
@@ -2089,7 +2136,12 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           if (shown.pass || shown.verdict === 'manual' || attempt > retries) return shown.verdict === 'manual' ? new Hold(outputs(limit + 1)) : outputs(limit + 1);
           // Written down before it is redone, so that stopping now loses neither this version nor its score.
           update(node.id, (n) => ({ outputs: outputs(attempt), key, params: pinModels(n, used), was: undefined }));
-          if (src && isOpen(find(src)) && mediaId(find(src).outputs.image) === mediaId(values[0])) update(src, { pick: { url: shown.url } }); // the same goes for the picture to pass on
+          // The same goes for the picture to pass on, unless a review whose report this one reads has chosen it.
+          if (src && isOpen(find(src)) && mediaId(find(src).outputs.image) === mediaId(values[0])) {
+            const d = store.get();
+            const all = standing(d);
+            if (!reviewsAbove(d, all, node.id).some((n) => n.status === 'done' && (n.outputs || {}).__review && mediaId(judgedBy(typeOf(n), n.outputs.__review)[0]) === mediaId(values[0]) && all.get(n.id).holds)) update(src, { pick: { url: shown.url } });
+          }
           progress(tf(t, 'redoing', { n: attempt, total: limit }));
           try {
             const next = await regenerate(port, used.useFeedback === false ? null : feedbackOf(shown), values[0]);
@@ -2184,10 +2236,13 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           const asked = req.n || 1;
           const urls = [];
           let [lost, why] = [0, undefined]; // made and paid for, but it could not be fetched: not asked for again
+          const [key, batch] = [keyOf('image', used, inputs), redo ? node.batch : uid()];
           const ask = async (n, onWait) => {
             const j = await slot('image', () => postJson('/image', { ...req, n, prompt: withFeedback(node, req.prompt) }, signal), onWait);
             for (const url of j.images || []) if (!urls.includes(url) && (urls.length < asked || n === req.n)) urls.push(url);
             if (j.lost) { lost += j.lost; why = why || j.why; }
+            // On the node at once, so that a reload before the last one comes does not lose the others.
+            if (urls.length && urls.length < asked) update(node.id, (n) => ({ came: { value: { type: 'image', urls: [...urls], asked, why }, key, batch, pick: undefined }, params: pinModels(n, used) }));
           };
           await ask(req.n);
           // Some models make one picture however many are asked for. The rest are asked for one by one; what has arrived is kept whatever becomes of them.
@@ -2200,11 +2255,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
             if (failed && !signal.aborted) why = String((failed.reason && failed.reason.message) || failed.reason);
           }
           const value = { type: 'image', urls, ...(urls.length < asked ? { asked, why } : {}) };
-          if (signal.aborted && urls.length) {
-            // Stopped with some of them here. They have been paid for, so they are kept, but without taking the place of what the node gives out.
-            const next = { value, key: keyOf('image', used, inputs), batch: redo ? node.batch : uid(), pick: undefined };
-            update(node.id, (n) => (resultsOf(n).length ? { results: trimmed([...resultsOf(n), next], next, resultsOf(n).find((r) => mediaId(r.value) === mediaId((n.outputs || {}).image))) } : { ...withResult(n, next), params: pinModels(n, used) }));
-          }
+          if (signal.aborted && urls.length) update(node.id, (n) => ({ came: undefined, ...withCame({ ...n, came: { value, key, batch, pick: undefined } }), params: pinModels(n, used) }));
           return { image: value };
         },
 
@@ -2409,7 +2460,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           const key = outputs.__review ? outputs.__review.key : keyOf(type, used, inputs);
           // Pictures made before stay within reach. A redo belongs to the results it is compared with.
           const made = (n) => (type === 'image' ? withResult(n, { value: outputs.image, key, batch: redo ? n.batch : uid(), pick: undefined }) : { outputs, key });
-          update(id, (n) => ({ ...made(n), status: hold ? 'manual' : 'done', params: pinModels(n, used), error: null, statusText: '', streaming: undefined, was: undefined, ranAt: Date.now() }));
+          update(id, (n) => ({ ...made(n), status: hold ? 'manual' : 'done', params: pinModels(n, used), error: null, statusText: '', streaming: undefined, was: undefined, came: undefined, ranAt: Date.now() }));
           return hold ? 'hold' : 'ok';
         } catch (e) {
           if (!own || waits.get(id) === own) settle(id, e); // otherwise something else has taken the node over
@@ -2462,8 +2513,12 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
             const job = liveJob(node);
             if (job && (!job.sig || job.sig === key) && !moves(id)) cost.adopt += 1;
             else {
-              if (all.get(id).ups.some((x) => { const n = all.get(x).node; return typeOf(n) === 'image' && (isOpen(n) || (acts.get(x) === 'run' && picturesOf(n.params) > 1))
-                && d.notes.some((r) => typeOf(r) === 'review.image' && !acts.has(r.id) && sourceAbove(r.id) === x && (acts.get(x) === 'run' || !['fresh', 'maybe'].includes(all.get(r.id).state))); })) cost.early += 1;
+              // It uses a picture that an image review outside this run has yet to choose: several are open now, or several new ones are about to come.
+              if (chosenFor(d, id).some((x) => {
+                const n = all.get(x).node;
+                const anew = ['run', 'check'].includes(acts.get(x)) && picturesOf(n.params) > 1;
+                return (anew || isOpen(n)) && d.notes.some((r) => typeOf(r) === 'review.image' && !acts.has(r.id) && sourceAbove(r.id) === x && (anew || !['fresh', 'maybe'].includes(all.get(r.id).state)));
+              })) cost.early += 1;
               cost.videos += 1;
               if (job) cost.remade += 1;
               else if (act === 'check') cost.maybe += 1;
@@ -2486,6 +2541,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       /** Start a run from the page. Anything that can make a video is confirmed first. */
       function request(targets, force) {
         if (current || confirm.get()) return;
+        rejoin(true);
         const cost = costOf(targets, force);
         if (cost) confirm.set({ cost, targets, force }); else runGraph(targets, force);
       }
@@ -2527,7 +2583,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const above = (id, found = new Set()) => { for (const x of upsOf(id)) if (!found.has(x)) { found.add(x); above(x, found); } return found; };
         // The generator itself need not be part of the run, as when only a review of it is asked again.
         for (const src of new Set([...redos.values()].map((x) => x.src).filter(Boolean))) {
-          const users = [...acts.keys()].filter((id) => all.get(id).ups.includes(src));
+          const users = [...acts.keys()].filter((id) => all.get(id).ups.includes(src) || chosenFor(store.get(), id).includes(src));
           const reviews = users.filter((id) => sourceAbove(id) === src);
           if (!reviews.some((id) => redos.get(id).swaps)) continue;
           // A review that only reads what another one says about the same thing comes after it.
@@ -2556,6 +2612,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
        */
       async function runGraph(targets, force) {
         if (current) return;
+        rejoin(true);
         const ac = new AbortController();
         current = ac;
         runState.set({ running: true });
@@ -2577,6 +2634,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           const memo = new Map();
           const held = new Set(); // waits for a decision above it
           const asked = new Set(); // has sent something in this run
+          const began = new Set();
           const visiting = new Set();
           const plan = (id) => {
             if (memo.has(id)) return memo.get(id);
@@ -2602,8 +2660,9 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
               if (results.includes('hold')) { held.add(id); if (had) unqueue(id); else update(id, { status: 'idle', was: undefined, wasError: undefined }); return 'hold'; } // waits for the person's decision upstream
               // A review of several pictures has not chosen one: made now, this would be made again from another picture.
               // One that was not run again may have turned out to be unable to judge the picture that the others chose.
-              const open = judged.length ? all.get(id).ups.filter((x) => find(x) && isOpen(find(x))) : [];
-              const person = open.some((x) => store.get().notes.some((r) => typeOf(r) === 'review.image' && r.status === 'manual' && sourceAbove(r.id) === x && !isAbove(all, id, r.id)));
+              const open = judged.length ? chosenFor(store.get(), id).filter((x) => find(x) && isOpen(find(x))) : [];
+              const person = open.some((x) => store.get().notes.some((r) => typeOf(r) === 'review.image' && r.status === 'manual' && sourceAbove(r.id) === x && !isAbove(all, id, r.id) && (acts.has(r.id) || all.get(id).ups.includes(x)))
+                || (after.get(id) || []).some((r, i) => sourceAbove(r) === x && judged[i] === 'hold'));
               if (person || open.some((x) => (after.get(id) || []).some((r, i) => sourceAbove(r) === x && judged[i] !== 'ok'))) {
                 if (person) held.add(id);
                 if (had) unqueue(id); else update(id, person ? { status: 'idle', was: undefined, wasError: undefined } : { status: 'error', error: t('notChosen'), was: undefined, wasError: undefined });
@@ -2614,12 +2673,13 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
                 const before = { ...node, status: unqueued(node) };
                 if (standing({ ...d, notes: d.notes.map((n) => (n === node ? before : n)) }).get(id).holds) { unqueue(id); return before.status === 'manual' ? 'hold' : 'ok'; }
               }
+              began.add(id);
               asked.add(id);
               return runOne(id, ac.signal, redos.get(id));
             })();
             const group = groups.get(id);
             if (group) group.firsts.set(id, first);
-            const alone = () => first.then((r) => { if (r !== 'ok' || !asked.has(id) || !isReview(find(id) || {})) return r; follow(id); return find(id).status === 'manual' ? 'hold' : r; });
+            const alone = () => first.then((r) => { if (r !== 'ok' || !asked.has(id) || !isReview(find(id) || {})) return r; follow(id, (x) => works(x) && !began.has(x)); return find(id).status === 'manual' ? 'hold' : r; });
             const promise = group ? group.settled.then((r) => r.get(id)) : alone();
             memo.set(id, promise);
             return promise;
@@ -2678,6 +2738,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       const askAgain = (id) => request([id], id);
       /** Run only what has changed. Says so when there is nothing to do. */
       function askChanged() {
+        rejoin(true);
         const { pending, waiting } = summary(store.get());
         if (!pending) { toast(t(waiting ? 'needsYou' : 'nothingChanged')); return; }
         request(everything(), false);
@@ -2717,7 +2778,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const open = new Set(store.get().notes.filter((n) => n.status === 'running').map((n) => n.id));
         store.set((d) => (d.notes.some((n) => n.status === 'running' || n.status === 'queued' || n.feedback)
           ? { ...d, notes: d.notes.map((n) => {
-            const { feedback, streaming, was, wasError, ...rest } = n;
+            const { feedback, streaming, was, wasError, ...rest } = n.status === 'running' ? withCame(n) : n;
             if (n.status === 'queued') return { ...rest, status: unqueued(n), error: wasError || null, statusText: '' };
             if (n.status !== 'running') return feedback === undefined ? n : rest;
             if (typeOf(n) === 'note') return { ...rest, status: 'idle', statusText: '' };
@@ -3087,7 +3148,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const said = [v.verdict === 'manual' || v.score == null ? word : `${score} · ${word}`, past ? t('judgedBefore') : ''].filter(Boolean).join(t('listSep'));
         const frames = Array.isArray(v.frames) ? v.frames : [];
         const still = typeOf(node) === 'review.image' ? v.url : (frames[Math.floor(frames.length / 2)] || {}).url;
-        const label = nameOf(v, i, t);
+        const label = nameOf(v, i, t, list);
         return h('button', {
           key: v.url, type: 'button', className: 'dic-version' + (on ? ' dic-on' : '') + (past ? ' dic-past' : ''), 'aria-pressed': on, disabled: running,
           title: on ? `${label} · ${said}` : tf(t, 'pickVersion', { one: label, score: said }), 'aria-label': `${label} ${said}`, onClick: () => engine.pickVersion(node.id, v.url),
@@ -4331,7 +4392,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
     // ------------------------------------------------------------ plugin
 
     if (typeof window !== 'undefined' && window.__IC_TEST__) {
-      window.__IC_TEST__ = { createEngine, createStore, createBoards, migrate, MODULES, outputsOf, inputsOf, compatible, setLimits, withoutRuns, normalizeDoc, standing, outline, summary, POLL, HISTORY, copyNodes, readNodes, resultsOf, chosenOf, Pictures, ConfirmRun };
+      window.__IC_TEST__ = { createEngine, createStore, createBoards, migrate, MODULES, outputsOf, inputsOf, compatible, setLimits, withoutRuns, normalizeDoc, standing, outline, summary, POLL, HISTORY, copyNodes, readNodes, resultsOf, chosenOf, Pictures, ConfirmRun, nameOf };
     }
 
     return {

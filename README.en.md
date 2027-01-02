@@ -37,7 +37,7 @@ An image node can make one to four pictures at a time. They appear in a grid. Cl
 
 Link the image node to an image review and every picture gets a score. The winner becomes the chosen picture on the image node too. A video linked straight to the image node waits for that decision, so it isn't made from the wrong picture first. It also waits when the review can't judge a picture and asks you, or when one of its requests fails. Change the choice by hand on either node and the other follows. A review linked to several image nodes only picks what it passes on itself; the choice on each image node stays as it was.
 
-Each image node keeps its last five results. Page through them with the arrows above the grid: whichever you stop at is the one passed on, with the picture you had chosen then.
+Each image node keeps its last five results. Page through them with the arrows above the grid: whichever you stop at is the one passed on, with the picture you had chosen then. A result made with another prompt or other settings is marked Out of date, and Run changes makes new pictures in its place. To go on with the old ones, put the old prompt and settings back first.
 
 ## The last step happens here too
 

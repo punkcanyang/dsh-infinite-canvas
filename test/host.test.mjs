@@ -326,6 +326,13 @@ test('a picture that cannot be fetched does not take the others with it', async 
   const r = await post('/image', { model: 'm', prompt: 'x', n: 4 })
   assert.deepEqual([r.status, r.images.length, r.lost], [200, 3, 1])
   assert.match(r.why, /503/)
+  // Nor does one that is broken in another way.
+  const was = gate
+  const whole = { b64_json: png.toString('base64') }
+  gate = (call, req, res) => send(res, { data: [whole, null, { url: 'data:image/png,%' }, whole] })
+  const odd = await post('/image', { model: 'm', prompt: 'x', n: 4 })
+  assert.deepEqual([odd.status, odd.images.length, odd.lost], [200, 2, 2])
+  gate = was
   bad = { '/p1': 99 }
   const none = await post('/image', { model: 'm', prompt: 'x' })
   assert.deepEqual([none.status, none.images], [502, undefined])

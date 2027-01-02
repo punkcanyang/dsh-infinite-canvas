@@ -497,18 +497,24 @@ export function apply(ctx, config = {}) {
     const images = []
     let [lost, why] = [0, null]
     for (const item of items) {
-      let buf
-      let type
-      if (item.b64_json) {
-        buf = Buffer.from(item.b64_json, 'base64')
-      } else if (typeof item.url === 'string' && item.url.startsWith('data:')) {
-        const m = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(item.url)
-        if (m) { type = m[1]; buf = Buffer.from(decodeURIComponent(m[3]), m[2] ? 'base64' : 'utf8') }
-      } else if (typeof item.url === 'string') {
-        const again = (e) => { if (signal?.aborted || !/\(5\d\d\)|fetch failed|terminated/.test(e.message)) throw e; return fetchImage(item.url, signal) }
-        try { buf = await fetchImage(item.url, signal).catch(again) } catch (e) { if (signal?.aborted) throw e; lost += 1; why = why || e }
+      try {
+        let buf
+        let type
+        if (item.b64_json) {
+          buf = Buffer.from(item.b64_json, 'base64')
+        } else if (typeof item.url === 'string' && item.url.startsWith('data:')) {
+          const m = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(item.url)
+          if (m) { type = m[1]; buf = Buffer.from(decodeURIComponent(m[3]), m[2] ? 'base64' : 'utf8') }
+        } else if (typeof item.url === 'string') {
+          const again = (e) => { if (signal?.aborted || !/\(5\d\d\)|fetch failed|terminated/.test(e.message)) throw e; return fetchImage(item.url, signal) }
+          buf = await fetchImage(item.url, signal).catch(again)
+        }
+        if (buf && buf.length) images.push(await saveMedia(buf, sniffExt(buf, type)))
+      } catch (e) {
+        if (signal?.aborted) throw e
+        lost += 1
+        why = why || e
       }
-      if (buf && buf.length) images.push(await saveMedia(buf, sniffExt(buf, type)))
     }
     if (why && !images.length) throw why
     return { images, ...(lost ? { lost, why: why.message } : {}) }
