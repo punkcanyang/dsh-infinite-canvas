@@ -317,7 +317,7 @@ window.__ModuleLoader__.load({
         library: '画布库', openLibrary: '打开画布库', closeLibrary: '关闭', closeTab: '关闭分页（存档保留）', rename: '改名',
         exportBoard: '导出 JSON', importBoard: '导入', revealFolder: '打开存档文件夹', searchBoards: '搜索画布…',
         trashN: '最近删除 ({n})', restore: '恢复', unnamedBoard: '未命名画布', deletedAt: '{when}删除', boardCount: '共 {n} 张', nodeCount: '{n} 个节点', opened: '已打开', noBoards: '还没有画布', noMatches: '没有匹配的画布',
-        noOpenBoards: '没有打开的画布', loading: '加载中…', savedIn: '存档位置：{dir}', saveFailed: '保存失败：{msg}',
+        noOpenBoards: '没有打开的画布', loading: '加载中…', savedIn: '存档位置：{dir}', saveFailed: '保存失败：{msg}', saveUnclear: '没有收到存档的确认',
         clashChanged: '这张画布在别处改过，这里的改动还没有存下来', clashGone: '这张画布在别处被删掉了，这里的内容还没有存下来', clashCopy: '把这里的存成副本', clashTake: '放弃这里的改动，载入新版', clashClose: '不留了，关闭分页',
         unsavedCopy: '另一窗口的改动', damagedBoard: '文件损坏，读不了', 'err.damaged': '这个画布文件损坏了，读不出来。文件还在存档文件夹里', 'err.gone': '这张画布在别处被删掉了',
         exportPack: '连素材一起导出（zip）', packMissing: '已导出，但有 {n} 个素材已经不在这台电脑上，没能放进去', importMissing: '已导入「{name}」，但有 {n} 个素材不在文件里，要重新上传或重跑', importing: '正在导入…',
@@ -424,7 +424,7 @@ window.__ModuleLoader__.load({
         library: 'Library', openLibrary: 'Open library', closeLibrary: 'Close', closeTab: 'Close tab (canvas stays saved)', rename: 'Rename',
         exportBoard: 'Export JSON', importBoard: 'Import', revealFolder: 'Show save folder', searchBoards: 'Search canvases…',
         trashN: 'Recently deleted ({n})', restore: 'Restore', unnamedBoard: 'Untitled canvas', deletedAt: 'deleted {when}', boardCount: '{n} total', nodeCount: '{n} nodes', opened: 'Open', noBoards: 'No canvases yet', noMatches: 'No matching canvases',
-        noOpenBoards: 'No canvas is open', loading: 'Loading…', savedIn: 'Saved in {dir}', saveFailed: 'Save failed: {msg}',
+        noOpenBoards: 'No canvas is open', loading: 'Loading…', savedIn: 'Saved in {dir}', saveFailed: 'Save failed: {msg}', saveUnclear: 'the save was not confirmed',
         clashChanged: 'This canvas was changed elsewhere. Your changes here are not saved', clashGone: 'This canvas was deleted elsewhere. What is here is not saved', clashCopy: 'Save mine as a copy', clashTake: 'Discard mine and load the new version', clashClose: 'Discard it and close the tab',
         unsavedCopy: 'changes from another window', damagedBoard: 'Damaged file', 'err.damaged': 'This canvas file is damaged and cannot be read. It is still in the save folder', 'err.gone': 'This canvas was deleted elsewhere',
         exportPack: 'Export with media (zip)', packMissing: 'Exported, but {n} media files are no longer on this computer and were left out', importMissing: 'Imported "{name}", but {n} media files were not in the file: upload them again or run those nodes', importing: 'Importing…',
@@ -1567,7 +1567,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
 
     // ------------------------------------------------------------ engine
 
-    function createEngine(store, modelStore, toastStore, t, { persist = async () => {}, boardName = () => '' } = {}) {
+    function createEngine(store, modelStore, toastStore, t, { persist = async () => {}, decided = () => {}, boardName = () => '' } = {}) {
       const prefs = readJSON(PREFS_KEY) || {};
       let current = null;
       const runState = createStore(() => ({ running: false }));
@@ -1640,6 +1640,9 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const key = `err.${e && e.code}`;
         return e && e.code && t(key) !== key ? Object.assign(new Error(tf(t, key, e.data || {})), { code: e.code }) : e;
       };
+      /** While a file is on its way or something is being recorded, this canvas must not be replaced: the result has nowhere else to go. */
+      let held = 0;
+      const hold = () => { let on = true; held += 1; return () => { if (on) { on = false; held -= 1; } }; };
       /** The file itself is sent, not a text made from it, so a large video takes no memory here or in the Host. */
       async function uploadFile(blob) {
         try {
@@ -2067,6 +2070,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       function stopWaiting(id) { const ac = waits.get(id); if (ac) ac.abort(); }
       function discardJob(id) {
         takeOver(id);
+        decided(id);
         update(id, (n) => ({ job: null, error: null, statusText: '', status: resting(n), was: undefined }));
       }
 
@@ -2844,7 +2848,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
 
       return {
         update, edit, setParams, history, undo: (only) => travel(history.undo, only), redo: (only) => travel(history.redo, only), loadModels, defaultModel, rememberModel, listFor, uploadFile, moveLink, boardName, runAll, runChanged, runNode, askAll, askChanged, askNode, askAgain, answer, confirm, stop, dispose, connect, toast,
-        resumeJob, stopWaiting, discardJob, resolveReview, resolveDecision, pickVersion, pickImage, showResult, costOf,
+        hold, holds: () => held > 0, resumeJob, stopWaiting, discardJob, resolveReview, resolveDecision, pickVersion, pickImage, showResult, costOf,
         runState, recover, isRunning: () => !!current,
       };
     }
@@ -2911,6 +2915,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
 
     function UploadField({ spec, node, engine, t }) {
       const p = node.params || {};
+      const letGo = useRef(null);
       const fileRef = useRef(null);
       const recRef = useRef(null);
       const [busy, setBusy] = useState(false);
@@ -2920,11 +2925,12 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       const send = async (blob, name) => {
         setBusy(true);
         setError(null);
+        const done = engine.hold();
         try {
           const j = await engine.uploadFile(blob);
           engine.setParams(node.id, { url: j.url, name });
           engine.update(node.id, { status: 'idle', outputs: {}, error: null });
-        } catch (e) { setError(String(e.message || e)); } finally { setBusy(false); }
+        } catch (e) { setError(String(e.message || e)); } finally { done(); setBusy(false); }
       };
       const onFile = (e) => {
         const f = e.target.files && e.target.files[0];
@@ -2944,8 +2950,10 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
             recRef.current = null;
             const type = rec.mimeType || 'audio/webm';
             send(new Blob(chunks, { type }), `recording.${type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm'}`);
+            if (letGo.current) letGo.current();
           };
           rec.start();
+          letGo.current = engine.hold();
           recRef.current = rec;
           setRecording(true);
         } catch (e) { setError(tf(t, 'micError', { msg: String(e.message || e) })); }
@@ -4133,7 +4141,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const store = createStore(emptyDoc);
         const toastStore = createStore(() => ({ msg: null }));
         let at = id; // changes when this window's version goes on as a canvas of its own
-        const engine = createEngine(store, modelStore, toastStore, t, { persist: () => flush(), boardName: () => (library.get().boards.find((b) => b.id === at) || {}).name });
+        const engine = createEngine(store, modelStore, toastStore, t, { persist: () => flush(), decided: (x) => awaited.delete(x), boardName: () => (library.get().boards.find((b) => b.id === at) || {}).name });
         let timer = null;
         let loaded = false;
         let saving = Promise.resolve();
@@ -4147,6 +4155,8 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         /** What this window would lose: nothing, when only such videos came in. Every window that has the canvas open fetches those. */
         const onlyFetched = ({ ids, links }) => { const { undo, redo } = engine.history.can(); return !links && !ran && !undo && !redo && ids.every((x) => awaited.has(x)); };
         const ownWork = () => { const made = changesIn(base, store.get(), true); return made.any && !onlyFetched(made); };
+        /** Whether something would be lost if this window let go of the canvas as it has it. */
+        const busyHere = () => engine.isRunning() || engine.holds() || ownWork();
         const later = (ms) => { clearTimeout(timer); timer = setTimeout(flush, ms); };
         const meet = (code) => {
           const clash = code === 'gone' ? 'gone' : 'changed';
@@ -4154,10 +4164,10 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         };
         /** What is in the folder is not what this window started from. Ask, unless there is nothing here that could be lost. */
         const differs = async (code) => {
-          if (code !== 'gone' && !engine.isRunning() && !ownWork()) {
+          if (code !== 'gone' && !busyHere()) {
             const j = await boardApi(`/boards/${encodeURIComponent(at)}`).catch((e) => e);
             if (!loaded) return;
-            if (j.doc && !engine.isRunning() && !ownWork()) { renew(inst, at, j); return; }
+            if (j.doc && !busyHere()) { renew(inst, at, j); return; }
             if (!j.doc && j.status !== 404) { later(5000); return; } // no answer
             if (!j.doc) { meet('gone'); return; }
           }
@@ -4169,13 +4179,21 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           clearTimeout(timer);
           if (!loaded) return false;
           const now = store.get();
-          if (now === base) return true;
+          // After a save without an answer nobody knows what the Host has, even when everything is as it was before.
+          const sure = !unanswered.length;
+          if (now === base && sure) return true;
           const made = changesIn(base, now);
           const { clash } = state.get();
-          if (!made.any && !engine.isRunning()) {
+          if (sure && !changesIn(base, now, true).any && !engine.isRunning()) {
+            // Only looked at, or something brought to the front. That makes no new version, so it gets in nobody's way.
             const { view } = now;
-            if (!clash && JSON.stringify(view) !== JSON.stringify(base.view)) {
-              try { await boardApi(`/boards/${at}`, { view }, { leaving }); if (loaded) base = { ...base, view }; } catch (e) { if (loaded && e.status === 404) meet('gone'); /* otherwise it goes along with the next change */ }
+            const tops = new Map(base.notes.map((n) => [n.id, n.z]));
+            const order = Object.fromEntries(now.notes.filter((n) => n.z !== tops.get(n.id)).map((n) => [n.id, n.z]));
+            if (!clash && (Object.keys(order).length || JSON.stringify(view) !== JSON.stringify(base.view))) {
+              try {
+                await boardApi(`/boards/${at}`, { view, order }, { leaving });
+                if (loaded) base = { ...base, view, notes: base.notes.map((n) => (n.id in order ? { ...n, z: order[n.id] } : n)) };
+              } catch (e) { if (loaded && e.status === 404) meet('gone'); /* otherwise it goes along with the next change */ }
             }
             return true;
           }
@@ -4188,6 +4206,8 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           unanswered = [...unanswered, mark].slice(-20);
           try {
             const j = await boardApi(`/boards/${at}`, body, { leaving });
+            if (j.copied) { unanswered = []; setMeta(j.copied); return true; }
+            if (!j.rev) throw new Error(t('saveUnclear'));
             base = now; rev = j.rev; unanswered = []; failed = false;
             setMeta(j.meta);
             return true;
@@ -4221,15 +4241,19 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const inst = {
           key: `i${serial += 1}`, state, store, toastStore, engine, flush,
           /** Whether something here would be lost if the window closed now. */
-          unsaved: () => loaded && (failed || !!state.get().clash) && ownWork(),
+          unsaved: () => loaded && (state.get().clash ? ownWork() : failed && (ownWork() || unanswered.length > 0)),
+          busyHere: () => loaded && busyHere(),
           /** After this window was away: take over what has been changed elsewhere, if nothing has been changed here. */
           check() {
             saving = saving.then(async () => {
-              if (!loaded || !rev || state.get().clash || engine.isRunning()) return;
+              const { clash } = state.get();
+              if (!loaded || !rev || clash === 'changed' || unanswered.length || (!clash && engine.isRunning())) return;
               const j = await boardApi(`/boards/${encodeURIComponent(at)}?have=${rev}`).catch((e) => e);
-              if (!loaded || j.same || state.get().clash) return;
+              if (!loaded || state.get().clash !== clash) return;
               if (j.status === 404) { meet('gone'); return; }
-              if (!j.doc || engine.isRunning() || ownWork()) return; // its own save will find out
+              if (j.same && clash) { state.set({ status: 'ready', clash: null }); later(600); } // it was deleted, and has been brought back
+              if (!j.doc) return;
+              if (busyHere()) { if (clash) meet('changed'); return; } // without a clash its own save will find out
               renew(inst, at, j);
             });
             return saving;
@@ -4353,14 +4377,19 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           running.set((m) => { const { [id]: runs, ...rest } = m; return runs ? { ...rest, [meta.id]: runs } : rest; });
           setMeta(meta);
           tabs.set((s) => ({ open: s.open.flatMap((x) => (x === id ? (gone ? [meta.id] : [id, meta.id]) : [x])), active: meta.id }));
-          if (gone) forget(id);
+          if (gone) { forget(id); refresh(); } // it may have been brought back since
           saveTabs();
         },
         /** Let go of what this window has, in favour of what is in the folder. */
         async takeTheirs(id) {
           const inst = instances.get(id);
-          if (inst.state.get().clash === 'gone') { instances.delete(id); inst.drop(); close(id); forget(id); return; }
-          const j = await boardApi(`/boards/${encodeURIComponent(id)}`).catch((e) => { if (e.status === 404) inst.state.set({ status: 'ready', clash: 'gone' }); throw worded(e); });
+          const { clash } = inst.state.get();
+          const j = await boardApi(`/boards/${encodeURIComponent(id)}`).catch((e) => {
+            if (e.status === 404 && clash === 'gone') return null;
+            if (e.status === 404) inst.state.set({ status: 'ready', clash: 'gone' });
+            throw worded(e);
+          });
+          if (!j) { instances.delete(id); inst.drop(); close(id); forget(id); return; }
           renew(inst, id, j);
         },
         checkAll() { for (const inst of instances.values()) inst.check(); },
@@ -4368,7 +4397,9 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         /** Bring a deleted canvas back and open it. */
         async restore(file, name) {
           const { meta } = await boardApi('/trash/restore', { file, name });
-          const old = instances.get(meta.id); // as this window knew it before another one deleted it
+          // As this window knew it before another one deleted it. What it has of its own goes on as a canvas beside the restored one.
+          if (instances.has(meta.id) && instances.get(meta.id).busyHere()) await this.keepMine(meta.id);
+          const old = instances.get(meta.id);
           instances.delete(meta.id);
           if (old) await old.drop();
           setMeta(meta);

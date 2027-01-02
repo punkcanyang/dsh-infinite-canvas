@@ -4,7 +4,7 @@
  * - The folder is the truth. index.json only remembers what was read from the
  *   files, so that the library opens quickly; it may be damaged or missing.
  * - Every canvas has a version: a fingerprint of what is in its file, apart
- *   from its name and from where a window was looking. Whoever saves says which
+ *   from its name, where a window was looking and what lay on top. Whoever saves says which
  *   version they started from, and nothing is written over any other one.
  *   Each save also has a mark, kept in the file, by which a page knows a save
  *   of its own whose answer it never got.
@@ -31,14 +31,20 @@ export async function writeAtomic(file, text) {
   }
 }
 
-export const validId = (id) => typeof id === 'string' && /^(?!index$)[\w-]{1,64}$/i.test(id) // index.json is the list itself
-/** Ids made up by this plugin. They say nothing to a person, unlike the name of a file someone put in the folder. */
-const MADE_UP = /^(?:(?=[a-z]*\d)[a-z0-9]{13,17}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|file-[0-9a-f]{20})$/
+/** index.json is the list itself, and /boards/reveal opens the folder. */
+export const validId = (id) => typeof id === 'string' && /^(?!(?:index|reveal)$)[\w-]{1,64}$/i.test(id)
+/** Ids made up by this plugin (the page's end with the time they were made at). They say nothing to a person, unlike the name of a file someone put in the folder. */
+function madeUp(stem) {
+  if (/^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|file-[0-9a-f]{20})$/.test(stem)) return true
+  const made = /^[a-z0-9]{1,7}([a-z0-9]{8})$/.test(stem) ? parseInt(stem.slice(-8), 36) : 0
+  return made > 1.7e12 && made < Date.now() + 864e5
+}
 const stemOf = (file) => file.replace(/\.json$/i, '')
 /** A file called anything may be put in the folder. One whose name cannot be an id gets an id made from it, and keeps its name. */
 const idOf = (file) => (validId(stemOf(file)) && file.endsWith('.json') ? stemOf(file) : `file-${sha(file)}`)
 const isCanvasFile = (file) => /\.json$/i.test(file) && !file.startsWith('.') && file.toLowerCase() !== INDEX
 
+const parsed = (text) => JSON.parse(text.replace(/^\uFEFF/, ''))
 /** What a file holds: a canvas as saved here, or one that was exported. */
 function opened(j) {
   const wrapped = isObject(j) && !Array.isArray(j.notes) && isObject(j.doc)
@@ -47,7 +53,8 @@ function opened(j) {
   const { name, createdAt, mark, ...doc } = from
   return { doc, name: cleanName(wrapped ? j.name : name), createdAt: Number(createdAt) || 0, mark: typeof mark === 'string' ? mark : undefined }
 }
-export const versionOf = ({ view, ...content }) => sha(JSON.stringify(content))
+/** Neither where a window is looking nor what lies on top of what makes another version: a click changes that. */
+export const versionOf = ({ view, ...content }) => sha(JSON.stringify({ ...content, notes: content.notes.map((n) => { if (!isObject(n)) return n; const { z, ...rest } = n; return rest }) }))
 const sizesOf = (doc) => ({ nodes: doc.notes.length, edges: Array.isArray(doc.edges) ? doc.edges.length : 0 })
 const hintOf = (doc) => {
   const note = doc.notes.find((n) => n && typeof n.text === 'string' && n.text.trim())
@@ -79,7 +86,7 @@ export function createBoards({ boardsDir }) {
     if (stat.size > MAX_FILE) return found
     const text = await fsp.readFile(at(file), 'utf8')
     let j
-    try { j = JSON.parse(text.replace(/^\uFEFF/, '')) } catch { return { ...found, broken: true } }
+    try { j = parsed(text) } catch { return { ...found, broken: true } }
     return { ...found, ...opened(j) }
   }
   async function fileOf(id) {
@@ -89,7 +96,8 @@ export function createBoards({ boardsDir }) {
     }
     return `${id}.json`
   }
-  const write = (file, { doc, name, createdAt, mark }) => writeAtomic(at(file), JSON.stringify({ name, createdAt, mark, ...doc }))
+  /** A file may be a link to one kept elsewhere: that one is written. */
+  const write = async (file, { doc, name, createdAt, mark }) => writeAtomic(await fsp.realpath(at(file)).catch(() => at(file)), JSON.stringify({ name, createdAt, mark, ...doc }))
 
   // ---------------------------------------------------------------- the list
 
@@ -114,29 +122,32 @@ export function createBoards({ boardsDir }) {
     const id = idOf(found.file)
     const stem = stemOf(found.file)
     const { doc } = found
-    const name = found.name || cleanName(old && old.name) || (MADE_UP.test(stem) ? '' : cleanName(stem.replace(/\.canvas$/i, '')))
+    // Versions before 2.11 keep names in the list only: one that is not what the file said then was given there, and is the newer one.
+    const given = cleanName(old && old.name)
+    const newer = given && (old.inFile === undefined || (given !== old.inFile && old.inFile === (found.name || '')))
+    const name = (newer ? given : found.name || given) || (madeUp(stem) ? '' : cleanName(stem.replace(/\.canvas$/i, '')))
     return {
       id, name,
       ...(!name && doc && hintOf(doc) ? { hint: hintOf(doc) } : {}),
       createdAt: found.createdAt || Number(old && old.createdAt) || Math.round(found.born || found.mtime),
       updatedAt: Math.round(found.mtime),
       ...(doc ? sizesOf(doc) : { nodes: Number(old && old.nodes) || 0, edges: Number(old && old.edges) || 0, damaged: true }),
-      file: found.file, mtime: found.mtime, size: found.size,
+      file: found.file, mtime: found.mtime, size: found.size, inFile: found.name || '',
     }
   }
-  const shown = ({ file, mtime, size, ...entry }) => entry
+  const shown = ({ file, mtime, size, inFile, ...entry }) => entry
   const entryFor = (boards, file) => boards.find((b) => (b.file || `${b.id}.json`) === file)
 
   /** Put what became of one canvas into the list. */
-  async function remember(file, found) {
+  async function remember(file, found, known) {
     const { boards, damaged } = await readIndex()
     const old = entryFor(boards, file)
-    const entry = found && entryOf(found, old)
+    const entry = found && entryOf(found, known || old)
     const rest = boards.filter((b) => b !== old)
     await writeIndex(entry ? [...rest, entry] : rest, damaged)
     return entry && shown(entry)
   }
-  const nameIn = async (file) => cleanName((entryFor((await readIndex()).boards, file) || {}).name)
+  const nameOf = async (found) => entryOf(found, entryFor((await readIndex()).boards, found.file)).name
 
   /** Every canvas in the folder. Files that have not changed since they were last read are not read again. */
   const list = () => inTurn(async () => {
@@ -173,7 +184,7 @@ export function createBoards({ boardsDir }) {
   }
 
   /**
-   * Save a canvas (`doc`, started from version `base`), only where it was looking (`view`), or only its name.
+   * Save a canvas (`doc`, started from version `base`), only how it is looked at (`view`, and in `order` what lies on top of what), or only its name.
    * `mark` names this save; `after` are the marks of earlier ones that the page has had no answer to.
    * A canvas that is somebody else's by now is left alone; the answer holds theirs. A page that is closing cannot
    * ask anybody what to do then: with `copyAs` its version is kept as a canvas of that name.
@@ -186,14 +197,16 @@ export function createBoards({ boardsDir }) {
     const named = cleanName(body.name)
     const store = async (to, next) => {
       await write(to, next)
-      return answer(200, { meta: await remember(to, await read(to)), rev: versionOf(next.doc) })
+      const now = await read(to)
+      return answer(200, { meta: await remember(to, now, next.name ? { name: next.name, inFile: now.name } : undefined), rev: versionOf(next.doc) })
     }
     if (body.doc === undefined) {
       if (!found) return gone()
       if (!found.doc) return answer(422, { error: 'This canvas file is damaged and cannot be read', code: 'damaged' })
-      const doc = isObject(body.view) ? { ...found.doc, view: body.view } : found.doc
+      const order = isObject(body.order) ? body.order : {}
+      const doc = isObject(body.view) ? { ...found.doc, view: body.view, notes: found.doc.notes.map((n) => (isObject(n) && Object.hasOwn(order, n.id) && Number.isFinite(order[n.id]) ? { ...n, z: order[n.id] } : n)) } : found.doc
       if (!named && doc === found.doc) return answer(400, { error: 'nothing to save' })
-      return store(file, { doc, name: named || found.name || await nameIn(file), createdAt: found.createdAt || Math.round(found.born), mark: found.mark })
+      return store(file, { doc, name: named || await nameOf(found), createdAt: found.createdAt || Math.round(found.born), mark: found.mark })
     }
     const { name: _, createdAt: __, mark: ___, ...doc } = body.doc
     const mark = typeof body.mark === 'string' ? body.mark.slice(0, 40) : undefined
@@ -202,7 +215,7 @@ export function createBoards({ boardsDir }) {
     const free = found ? !!theirs && (theirs === body.base || theirs === versionOf(doc) || ownWork) : !body.base
     if (free) {
       const old = found || {}
-      return store(file, { doc, name: named || old.name || await nameIn(file) || 'Canvas', createdAt: old.createdAt || Math.round(old.born || Date.now()), mark })
+      return store(file, { doc, name: named || (found ? await nameOf(found) : 'Canvas'), createdAt: old.createdAt || Math.round(old.born || Date.now()), mark })
     }
     if (cleanName(body.copyAs)) {
       const to = `${randomUUID()}.json`
@@ -227,7 +240,10 @@ export function createBoards({ boardsDir }) {
     if (found) {
       const to = `${id}-${Date.now()}.json`
       await writeAtomic(metaFile(to), JSON.stringify(shown(entryOf(found, entryFor((await readIndex()).boards, file)))))
-      try { await fsp.rename(at(file), join(trashDir, to)) } catch (error) {
+      try {
+        // A link would lead nowhere from there, so what it leads to is kept instead. The file itself stays where it is.
+        if ((await fsp.lstat(at(file))).isSymbolicLink()) { await fsp.copyFile(at(file), join(trashDir, to)); await fsp.unlink(at(file)) } else await fsp.rename(at(file), join(trashDir, to))
+      } catch (error) {
         await fsp.rm(metaFile(to), { force: true })
         if (error.code !== 'ENOENT') throw error
       }
@@ -245,7 +261,7 @@ export function createBoards({ boardsDir }) {
       const kept = await fsp.readFile(metaFile(file), 'utf8').then(JSON.parse).catch(() => null)
       if (kept && cleanName(kept.name)) return { ...entry, name: cleanName(kept.name), nodes: Number(kept.nodes) || 0 }
       try { // deleted by an earlier version, which did not keep the name: tell it by its first note
-        const { doc, name } = opened(JSON.parse(await fsp.readFile(join(trashDir, file), 'utf8')))
+        const { doc, name } = opened(parsed(await fsp.readFile(join(trashDir, file), 'utf8')))
         return { ...entry, name, hint: hintOf(doc), nodes: sizesOf(doc).nodes }
       } catch { return kept ? { ...entry, name: '', nodes: 0 } : null }
     }))
@@ -264,11 +280,12 @@ export function createBoards({ boardsDir }) {
     const taken = !validId(m[1]) || m[1].startsWith('file-') || await fsp.access(at(`${m[1]}.json`)).then(() => true, () => false)
     const to = `${taken ? randomUUID() : m[1]}.json`
     let was = null
-    try { was = opened(JSON.parse(text)) } catch { /* damaged: it goes back as it is */ }
-    if (was) await write(to, { doc: was.doc, name: cleanName(kept.name) || was.name || cleanName(body.name) || 'Canvas', createdAt: Number(kept.createdAt) || was.createdAt || Date.now() })
-    else await writeAtomic(at(to), text)
+    try { was = opened(parsed(text)) } catch { /* damaged: it goes back as it is, byte for byte */ }
+    const name = cleanName(kept.name) || (was && was.name) || cleanName(body.name)
+    if (was) await write(to, { doc: was.doc, name, createdAt: Number(kept.createdAt) || was.createdAt || Date.now() })
+    else await fsp.rename(from, at(to))
     await Promise.all([from, metaFile(file)].map((path) => fsp.rm(path, { force: true }).catch(() => {})))
-    return answer(200, { meta: await remember(to, await read(to)) })
+    return answer(200, { meta: await remember(to, await read(to), { ...kept, name, inFile: was ? name : undefined }) })
   })
 
   /** The text of every canvas there is, deleted ones too, to see what they refer to. Fails when one cannot be read. */

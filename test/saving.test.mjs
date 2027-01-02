@@ -114,9 +114,13 @@ test('looking, opening and bringing a node to the front are nobody\'s business',
   ib.store.set((d) => ({ ...d, view: { x: 5, y: 6, scale: 2 } })); await ib.flush()
   assert.deepEqual([b.saves().length, onDisk('look.json').view], [0, { x: 5, y: 6, scale: 2 }])
   a.write(ia, 'n', 'a'); assert.equal(await ia.flush(), true, 'the other window can still save')
+  const was = onDisk('look.json')
   ib.store.set((d) => ({ ...d, notes: d.notes.map((n) => (n.id === 'm' ? { ...n, z: 9 } : n)) })); await ib.flush()
+  assert.deepEqual([b.saves().length, onDisk('look.json')], [0, { ...was, view: { x: 5, y: 6, scale: 2 }, notes: was.notes.map((n) => (n.id === 'm' ? { ...n, z: 9 } : n)) }])
+  await ib.check()
   const now = b.boards.instance('look')
   assert.deepEqual([clash(ib), textsOf(now.store.get())[0], now.store.get().view], [null, 'a', { x: 5, y: 6, scale: 2 }])
+  a.write(ia, 'n', 'a2'); assert.equal(await ia.flush(), true, 'and still can after that')
 })
 
 test('a window that is looked at again has what was changed elsewhere, unless it has changes of its own', async () => {
@@ -245,10 +249,10 @@ test('the folder is what counts: files put there by hand show, and a damaged lis
   fs.writeFileSync(path.join(dir, '朋友的 画布.canvas.json'), JSON.stringify({ kind: 'dsh-infinite-canvas', name: '朋友的画布', doc: doc(note('n', 'hi')) }))
   fs.writeFileSync(path.join(dir, 'plain.json'), `\uFEFF${JSON.stringify(doc(note('n', 'p')))}`)
   fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"not a canvas"}')
-  fs.writeFileSync(path.join(dir, 'abcdefg1234567x.json'), JSON.stringify(doc(note('n', '\n第一行\n二'))))
+  fs.writeFileSync(path.join(dir, 'abcdefgmx9pjfc0.json'), JSON.stringify(doc(note('n', '\n第一行\n二'))))
   const find = async (name) => (await listed()).find((b) => b.name === name)
   const friend = await find('朋友的画布')
-  assert.deepEqual([friend.nodes, !!(await find('plain')), !!(await find('package')), (await listed()).find((b) => b.id === 'abcdefg1234567x').hint], [1, true, false, '第一行'])
+  assert.deepEqual([friend.nodes, !!(await find('plain')), !!(await find('package')), (await listed()).find((b) => b.id === 'abcdefgmx9pjfc0').hint], [1, true, false, '第一行'])
   // It is a canvas like any other, and stays in its file.
   let got = await api(`/boards/${friend.id}`)
   assert.deepEqual(textsOf(got.doc), ['hi'])
@@ -301,4 +305,140 @@ test('a page from before this version cannot write over anything unseen', async 
   const r = await api('/boards/old', { doc: doc(note('n', '1')) })
   assert.deepEqual([r.status, r.code, textsOf(onDisk('old.json'))], [409, 'changed', ['0']])
   assert.equal((await api('/boards/old', { doc: doc(note('n', '0')) })).status, 200, 'the same again is no change')
+})
+
+test('bringing back a canvas that was deleted elsewhere keeps what this window had of its own', async () => {
+  const { a, b, ib } = await two('back-1', note('n', '0'))
+  await a.boards.remove('back-1')
+  b.write(ib, 'n', 'long and unsaved'); await ib.flush()
+  assert.equal(clash(ib), 'gone')
+  await b.boards.restore((await api('/trash')).boards.find((x) => x.name === 'back-1').file, 'back-1')
+  const { open, active } = b.boards.tabs.get()
+  assert.equal(active, 'back-1')
+  const again = b.boards.instance('back-1'); await until(() => again.state.get().status === 'ready')
+  assert.deepEqual([textsOf(again.store.get()), clash(again)], [['0'], null])
+  const other = open.find((x) => b.boards.instance(x) === ib)
+  assert.deepEqual([textsOf(onDisk(`${other}.json`)), clash(ib)], [['long and unsaved'], null])
+})
+
+test('a canvas that was deleted elsewhere and brought back can be saved again', async () => {
+  const bring = async (w, name) => w.boards.restore((await api('/trash')).boards.find((x) => x.name === name).file, name)
+  const one = await two('back-2', note('n', '0'))
+  await one.a.boards.remove('back-2'); await one.ib.check(); assert.equal(clash(one.ib), 'gone')
+  await bring(one.a, 'back-2'); await one.ib.check()
+  assert.equal(clash(one.ib), null)
+  one.b.write(one.ib, 'n', 'b'); assert.equal(await one.ib.flush(), true)
+  // With something of its own here and something else there, it asks as ever; and throwing away mine is not throwing away the canvas.
+  const two2 = await two('back-3', note('n', '0'))
+  await two2.a.boards.remove('back-3'); two2.b.write(two2.ib, 'n', 'b'); await two2.ib.flush()
+  await bring(two2.a, 'back-3')
+  const ia = two2.a.boards.instance('back-3'); await until(() => ia.state.get().status === 'ready')
+  two2.a.write(ia, 'n', 'a'); await ia.flush()
+  await two2.b.boards.takeTheirs('back-3')
+  assert.deepEqual([textsOf(two2.b.boards.instance('back-3').store.get()), two2.b.boards.tabs.get().open.includes('back-3')], [['a'], true])
+})
+
+test('a file on its way keeps the canvas it is meant for', async () => {
+  const { a, b, ia, ib } = await two('upload', note('n', '0'), { id: 'i', type: 'input.image', params: {}, x: 0, y: 0, w: 260, h: 290 })
+  const done = ib.engine.hold()
+  a.write(ia, 'n', 'a'); await ia.flush(); await ib.check()
+  assert.equal(b.boards.instance('upload'), ib)
+  ib.engine.setParams('i', { url: '/api/infinite-canvas/media/x.png' }); done(); done()
+  await ib.flush()
+  assert.deepEqual([clash(ib), ib.engine.holds()], ['changed', false], 'and then there is something to ask about')
+})
+
+test('a video job somebody discarded is saved as discarded at once', async () => {
+  await api('/boards/discard', { name: 'discard', doc: doc(note('n', '0'), JOB) })
+  const w = openWindow({ before: (c) => (c.path.startsWith('/video/') ? new Response('{"status":"running"}') : null) })
+  const inst = await w.open('discard')
+  inst.engine.discardJob('v'); assert.equal(await inst.flush(), true)
+  assert.equal(onDisk('discard.json').notes[1].job, null)
+})
+
+test('undoing a change whose save was never answered is saved as well', async () => {
+  let lose = true
+  const w = openWindow({ after: (c) => { if (lose && c.body && c.body.doc) { lose = false; throw new TypeError('network') } } })
+  await api('/boards/undo', { name: 'undo', doc: doc(note('n', 'good')) })
+  const inst = await w.open('undo')
+  w.write(inst, 'n', ''); assert.equal(await inst.flush(), false)
+  inst.engine.undo()
+  assert.deepEqual([textsOf(inst.store.get()), textsOf(onDisk('undo.json')), w.boards.unsaved()], [['good'], [''], true])
+  await inst.check(); assert.equal(w.boards.instance('undo'), inst)
+  assert.equal(await inst.flush(), true)
+  assert.deepEqual([textsOf(onDisk('undo.json')), w.boards.unsaved()], [['good'], false])
+})
+
+test('canvases put in the folder in unusual ways are kept as they are', async () => {
+  const file = (name) => path.join(dir, name)
+  const trashed = async (name) => (await api('/trash')).boards.find((x) => x.name === name)
+  // Called like one of the addresses.
+  fs.writeFileSync(file('reveal.json'), JSON.stringify({ name: 'R', ...doc(note('n', '0')) }))
+  const w = openWindow(); const r = (await listed()).find((x) => x.name === 'R')
+  const inst = await w.open(r.id); w.write(inst, 'n', 'mine'); assert.equal(await inst.flush(), true)
+  assert.deepEqual(textsOf(onDisk('reveal.json')), ['mine'])
+  // Damaged, and in another encoding: it comes back byte for byte, with its name.
+  const odd = Buffer.from(`\uFEFF${JSON.stringify(doc(note('n', '咖啡')))}`, 'utf16le')
+  fs.writeFileSync(file('odd one.json'), odd)
+  await api(`/boards/${(await listed()).find((x) => x.name === 'odd one').id}/delete`, {})
+  const back = await api('/trash/restore', { file: (await trashed('odd one')).file })
+  assert.deepEqual([back.meta.name, back.meta.damaged, fs.readFileSync(file(`${back.meta.id}.json`)).equals(odd)], ['odd one', true, true])
+  assert.equal((await listed()).find((x) => x.id === back.meta.id).name, 'odd one')
+  // With a byte order mark.
+  fs.writeFileSync(file('marked.json'), `\uFEFF${JSON.stringify(doc(note('n', 'm')))}`)
+  await listed(); await api('/boards/marked/delete', {})
+  assert.equal((await api('/trash/restore', { file: (await trashed('marked')).file })).meta.name, 'marked')
+  // A link to a file in a project: that one is changed, and deleting the canvas leaves it alone.
+  const real = path.join(home, 'project.json'); fs.writeFileSync(real, JSON.stringify(doc(note('n', 'p'))))
+  fs.symlinkSync('../../project.json', file('linked.json'))
+  const got = await api('/boards/linked'); await api('/boards/linked', { base: got.rev, doc: doc(note('n', 'q')) })
+  assert.ok(fs.lstatSync(file('linked.json')).isSymbolicLink())
+  assert.deepEqual(textsOf(JSON.parse(fs.readFileSync(real, 'utf8'))), ['q'])
+  await api('/boards/linked/delete', {})
+  assert.ok(fs.existsSync(real) && !fs.existsSync(file('linked.json')))
+  const again = await api('/trash/restore', { file: (await trashed('linked')).file })
+  assert.deepEqual(textsOf((await api(`/boards/${again.meta.id}`)).doc), ['q'])
+})
+
+test('names: none is made up, and one given by an earlier version counts', async () => {
+  const index = path.join(dir, 'index.json')
+  // No name anywhere: its first note stands in for it, before and after an edit.
+  fs.writeFileSync(path.join(dir, 'zyxwvutmx9pjfc0.json'), JSON.stringify(doc(note('n', 'first'))))
+  const got = await api('/boards/zyxwvutmx9pjfc0')
+  const saved = await api('/boards/zyxwvutmx9pjfc0', { base: got.rev, doc: doc(note('n', 'first'), note('m', '')) })
+  assert.deepEqual([saved.meta.name, saved.meta.hint], ['', 'first'])
+  fs.writeFileSync(path.join(dir, 'storyboard2026.json'), JSON.stringify(doc(note('n', 'shot'))))
+  assert.equal((await listed()).find((x) => x.id === 'storyboard2026').name, 'storyboard2026')
+  // 2.10 renamed one in the list, and saved and duplicated another with the old name still in the file.
+  for (const id of ['ren-1', 'ren-2']) await api(`/boards/${id}`, { name: 'First', doc: doc(note('n', id)) })
+  const list = JSON.parse(fs.readFileSync(index, 'utf8'))
+  const two1 = list.boards.find((x) => x.id === 'ren-2'); list.boards.find((x) => x.id === 'ren-1').name = 'New 1'
+  list.boards = [...list.boards.filter((x) => x !== two1), { id: 'ren-2', name: 'New 2', nodes: 1 }, { id: 'ren-3', name: 'New 3', nodes: 1 }]
+  for (const id of ['ren-2', 'ren-3']) fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ name: 'First', ...doc(note('n', `${id}!`)) }))
+  fs.writeFileSync(index, JSON.stringify(list))
+  const names = async () => (await listed()).filter((x) => x.id.startsWith('ren-')).map((x) => x.name).sort()
+  assert.deepEqual(await names(), ['New 1', 'New 2', 'New 3'])
+  for (const id of ['ren-1', 'ren-2', 'ren-3']) { const g = await api(`/boards/${id}`); await api(`/boards/${id}`, { base: g.rev, doc: doc(note('n', 'later')) }) }
+  assert.deepEqual([await names(), onDisk('ren-3.json').name], [['New 1', 'New 2', 'New 3'], 'New 3'])
+  // Changed in the file itself, that is the newer one.
+  fs.writeFileSync(path.join(dir, 'ren-1.json'), JSON.stringify({ name: 'By hand', ...doc(note('n', 'x')) }))
+  assert.ok((await names()).includes('By hand'))
+})
+
+test('clicking a node in one window does not stop what another one is running', async () => {
+  const at = { x: 0, y: 0, w: 300, h: 300, status: 'idle', outputs: {} }
+  await api('/boards/click', { name: 'click', doc: { ...doc(note('n', '0', { z: 3 }), { ...at, id: 't', type: 'llm', params: { prompt: 'x', model: 'm' }, z: 1 }, { ...at, id: 'v', type: 'video', params: { prompt: 'p', model: 'm' }, z: 2 }), edges: [{ id: 'e', from: 't', fromPort: 'text', to: 'v', toPort: 'prompt' }] } })
+  let go; const gate = new Promise((r) => { go = r })
+  const a = openWindow({ before: async (c) => {
+    if (c.path === '/text') { await gate; return new Response('data: {"choices":[{"delta":{"content":"hello"}}]}\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } }) }
+    return c.path === '/video' ? new Response('{"id":"job9"}') : arrives(c)
+  } })
+  const b = openWindow()
+  const ia = await a.open('click')
+  const run = ia.engine.runAll(); await until(() => a.sent.some((c) => c.path === '/text')); await tick(60)
+  const ib = await b.open('click')
+  ib.engine.update('t', { z: 9 }); await ib.flush()
+  go(); await run; assert.equal(await ia.flush(), true)
+  assert.deepEqual([clash(ia), a.sent.filter((c) => c.path === '/video').length, ia.store.get().notes[2].status], [null, 1, 'done'])
+  assert.ok(onDisk('click.json').notes[2].outputs.video)
 })
