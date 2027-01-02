@@ -382,6 +382,28 @@ test('a music file without a sample, and a damaged video, are refused in words',
   assert.equal((await frame({ video: url('half.mp4') })).code, 'unreadable')
 })
 
+test('a few knocks do not pull the noise of the room up with them', real, async () => {
+  ff('-f', 'lavfi', '-i', 'color=red:s=160x90:r=12:d=12', '-f', 'lavfi', '-i', "aevalsrc='0.6*sin(2*PI*180*t)*exp(-60*mod(t,2))+0.0017*(2*random(0)-1)':d=12:s=48000", '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', path.join(media, 'knock.mp4'))
+  const between = (file) => Number(/RMS level dB: (-?[\d.]+)/.exec(spawnSync('ffmpeg', ['-hide_banner', '-i', file, '-vn', '-af', 'atrim=3:3.9,astats=measure_perchannel=none', '-f', 'null', '-']).stderr.toString())[1])
+  const { file } = await compose({ clips: [url('knock.mp4')] })
+  const rise = between(file) - between(path.join(media, 'knock.mp4'))
+  assert.ok(rise < 30, `the noise rose by ${rise} dB, to ${loud(file).lufs} LUFS`)
+})
+
+test('matroska: a first picture without a time, and lengths as mkvmerge writes them', real, async () => {
+  ff('-itsoffset', '-0.3', '-i', path.join(home, 'step.mp4'), '-c', 'copy', '-avoid_negative_ts', 'disabled', path.join(media, 'neg.mkv'))
+  const r = await compose({ clips: [url('neg.mkv')] })
+  const [see, hear] = [flashes(r.file), beeps(r.file)]
+  assert.ok(see.length >= 2 && see.every((t) => hear.some((x) => Math.abs(x - t) < 0.06)), `${see} / ${hear}`)
+  ff('-i', path.join(media, 'late.mkv'), '-c', 'copy', '-copyts', '-metadata:s:v', '_STATISTICS_WRITING_APP=mkvmerge', path.join(home, 'stat.mkv'))
+  const text = fs.readFileSync(path.join(home, 'stat.mkv'), 'latin1'); const tag = /DURATION[^\d]{1,8}(00:00:0\d\.\d{9})/.exec(text)[1]
+  const before = (await compose({ clips: [url('late.mkv')] })).film.seconds
+  const length = `00:00:0${before.toFixed(2)}0000000`
+  assert.equal(length.length, tag.length)
+  fs.writeFileSync(path.join(media, 'stat.mkv'), Buffer.from(text.replace(tag, length), 'latin1'))
+  assert.ok(Math.abs((await compose({ clips: [url('stat.mkv')] })).film.seconds - before) < 0.05)
+})
+
 test('quitting ends what is under way before it returns', real, async () => {
   const before = fs.readdirSync(media).sort()
   const r = await fetch(`${base}/compose`, { method: 'POST', headers, body: JSON.stringify({ clips: [url('long.mp4')], ratio: '1:1' }) })
@@ -389,4 +411,14 @@ test('quitting ends what is under way before it returns', real, async () => {
   await quit()
   assert.deepEqual(fs.readdirSync(media).sort(), before)
   assert.ok(!spawnSync('pgrep', ['-f', `${media}.*long.mp4`]).stdout.length)
+})
+
+test('what quitting interrupts is an error for the page, and nothing starts any more', real, async () => {
+  const before = fs.readdirSync(media).sort()
+  const late = await frame({ video: url('long.mp4'), at: 'time', seconds: 7.77 })
+  assert.deepEqual([late.status, late.code], [503, 'closing'])
+  const r = await upload(fs.readFileSync(path.join(media, 'red.mp4')), 'video/mp4')
+  assert.deepEqual([r.status, r.code, r.url], [503, 'closing', undefined])
+  assert.equal((await compose({ clips: [url('long.mp4')], ratio: '9:16' })).film, undefined)
+  assert.deepEqual(fs.readdirSync(media).sort(), before)
 })

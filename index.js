@@ -1193,7 +1193,9 @@ export function apply(ctx, config = {}) {
 
   /** Work on this machine that is under way. Before dsh quits it is ended, so that no ffmpeg and no half file stays behind. */
   const underWay = new Map()
+  let over = false
   async function untilQuit(gone, work) {
+    if (over) gone.abort()
     const done = work()
     underWay.set(done, gone)
     try { return await done } finally { underWay.delete(done) }
@@ -1232,13 +1234,14 @@ export function apply(ctx, config = {}) {
       }
       sendJson(res, 404, { error: 'not found' })
     } catch (error) {
-      if (gone.signal.aborted || (error && error.name === 'AbortError')) { if (!res.writableEnded) res.end(); return }
+      if (gone.signal.aborted || (error && error.name === 'AbortError')) { if (!res.destroyed) sendJson(res, 503, { error: 'Stopped, because the plugin was closed or reloaded', code: 'closing' }); return }
       sendJson(res, (error && error.status) || 500, { ...failure(error), seconds: (error && error.seconds) || undefined })
     }
   }
 
   films.sweep().catch(() => {})
   ctx.effect(() => async () => {
+    over = true
     for (const gone of underWay.values()) gone.abort()
     await Promise.allSettled([...underWay.keys()])
   }, 'infinite-canvas: work under way')

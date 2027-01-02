@@ -291,9 +291,14 @@ export function createFilms({ ffmpeg, ffprobe, mediaDir, mediaPath, mediaUrl }) 
     const sar = fraction(v.sample_aspect_ratio) || 1
     const [w, h] = [Math.round(v.width * sar), v.height]
     // Some files begin with sound only. Lengths that are really the time of the end include that, and so do the times a player shows.
-    const lead = Math.max(0, (Number(v.start_time) || 0) - (Number(j.format && j.format.start_time) || 0))
+    let lead = Math.max(0, (Number(v.start_time) || 0) - (Number(j.format && j.format.start_time) || 0))
+    if (lead) { // without a time on the first picture the start is that of a later one
+      const first = await exec(ffprobe, ['-v', 'error', '-protocol_whitelist', 'file', '-select_streams', String(v.index), '-read_intervals', '%+#1', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', file], { signal })
+      if (!/^-?\d/.test(first.stdout)) lead = 0
+    }
+    const own = Object.keys(v.tags || {}).some((k) => k.startsWith('_STATISTICS')) // mkvmerge notes the length itself, others the end
     const end = clock(v.tags && (v.tags.DURATION || v.tags['DURATION-eng']))
-    let seconds = number(v.duration) || Math.max(0, end ? end - (Number(v.start_time) || 0) : number(j.format && j.format.duration) - lead)
+    let seconds = number(v.duration) || Math.max(0, end ? end - (own ? 0 : Number(v.start_time) || 0) : number(j.format && j.format.duration) - lead)
     let fps = fraction(v.avg_frame_rate)
     if (!seconds || !fps) { // recordings made in a browser say neither how long they are nor how many pictures they have
       let [last, count] = [0, 0]
@@ -330,12 +335,14 @@ export function createFilms({ ffmpeg, ffprobe, mediaDir, mediaPath, mediaUrl }) 
     for (let pass = 0; pass < 8; pass += 1) {
       const filter = `volume=${db(gain)},aresample=${RATE * 4},alimiter=limit=${round(10 ** ((PEAK - 0.5) / 20), 4)}:attack=5:release=80:level=disabled,aresample=${RATE}`
       got = { filter, ...await loudness([...RAW, '-i', file], filter, signal), quiet: false }
+      // More gain that makes a film quieter has lifted the noise between its sounds into what is measured.
+      if (before.got && gain > before.gain && got.lufs < before.lufs) return before.got
       const off = TARGET - got.lufs
       if (Math.abs(off) < 0.3) break
       // Short, sharp sounds hardly get louder once the limiter holds them, so the step follows from what the last one did.
       if (gain !== before.gain) slope = Math.min(1, Math.max(0.1, (got.lufs - before.lufs) / (gain - before.gain)))
-      before = { gain, lufs: got.lufs }
-      const next = Math.min(MAX_GAIN, gain + off / slope)
+      before = { gain, lufs: got.lufs, got }
+      const next = Math.min(MAX_GAIN, gain + Math.min(6, off / slope)) // in small steps, so as not to jump over that point
       if (next === gain) break
       gain = next
     }
