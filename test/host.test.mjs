@@ -281,11 +281,12 @@ test('image addresses may not lead into the local network', async () => {
 
 test('the number of pictures reaches the gateway, and a model that takes one at a time gets one', async () => {
   const b64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
-  let refuse = 0
+  let [refuse, last] = [0, '']
   const seen = []
   gate = (call, req, res) => {
     if (!call.url.startsWith('/v1/images/')) return false
     const body = String(call.body)
+    last = body
     const n = call.url.endsWith('edits') ? Number(/name="n"\r\n\r\n(\d+)/.exec(body)[1]) : JSON.parse(body).n
     seen.push([call.url.slice(11), n])
     if (refuse && n > 1) { res.writeHead(refuse, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'n must be 1' } })); return true }
@@ -293,7 +294,9 @@ test('the number of pictures reaches the gateway, and a model that takes one at 
   }
   const made = await post('/image', { model: 'm', prompt: 'x', n: 4 })
   assert.equal(new Set(made.images).size, 4)
-  assert.equal((await post('/image', { model: 'm', prompt: 'x', n: 3, images: [made.images[0], made.images[1]] })).images.length, 3)
+  assert.equal((await post('/image', { model: 'm', prompt: 'x', n: 3, size: '1024x1536', images: [made.images[0], made.images[1]] })).images.length, 3)
+  assert.match(last, /name="size"\r\n\r\n1024x1536/)
+  assert.equal(last.match(/name="image\[\]"/g).length, 2)
   assert.equal((await post('/image', { model: 'm', prompt: 'x' })).images.length, 1)
   assert.deepEqual(seen.splice(0), [['generations', 4], ['edits', 3], ['generations', 1]])
   for (refuse of [400, 422]) assert.equal((await post('/image', { model: 'm', prompt: 'x', n: 4 })).images.length, 1)
@@ -301,6 +304,32 @@ test('the number of pictures reaches the gateway, and a model that takes one at 
   assert.deepEqual(seen.splice(0), [['generations', 4], ['generations', 1], ['generations', 4], ['generations', 1], ['edits', 2], ['edits', 1]])
   for (refuse of [402, 429, 500]) assert.equal((await post('/image', { model: 'm', prompt: 'x', n: 4 })).status, 502) // may have been paid for, or will not be helped by asking for less
   assert.equal(seen.length, 3)
+})
+
+test('a picture that cannot be fetched does not take the others with it', async () => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
+  const own = `http://127.0.0.1:${gateway.address().port}`
+  const asked = {}
+  let bad = {}
+  gate = (call, req, res) => {
+    if (call.url.startsWith('/p')) {
+      asked[call.url] = (asked[call.url] || 0) + 1
+      if (bad[call.url] >= asked[call.url]) { res.writeHead(503); res.end(); return true }
+      res.writeHead(200, { 'content-type': 'image/png' }); res.end(png); return true
+    }
+    return send(res, { data: [1, 2, 3, 4, 5, 6].map((i) => ({ url: `${own}/p${i}` })) })
+  }
+  bad = { '/p2': 1 } // comes at the second try
+  assert.deepEqual([(await post('/image', { model: 'm', prompt: 'x', n: 50 })).images.length, asked], [4, { '/p1': 1, '/p2': 2, '/p3': 1, '/p4': 1 }])
+  for (const k of Object.keys(asked)) delete asked[k]
+  bad = { '/p2': 9 }
+  const r = await post('/image', { model: 'm', prompt: 'x', n: 4 })
+  assert.deepEqual([r.status, r.images.length, r.lost], [200, 3, 1])
+  assert.match(r.why, /503/)
+  bad = { '/p1': 99 }
+  const none = await post('/image', { model: 'm', prompt: 'x' })
+  assert.deepEqual([none.status, none.images], [502, undefined])
+  assert.match(none.error, /503/)
 })
 
 test('the list of canvases cannot be overwritten as if it were a canvas', async () => {

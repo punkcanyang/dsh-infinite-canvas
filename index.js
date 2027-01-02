@@ -492,8 +492,10 @@ export function apply(ctx, config = {}) {
     throw Object.assign(new Error('The image address could not be followed'), { status: 502 })
   }
 
+  /** Stores the pictures of one answer. One that cannot be downloaded does not take the others with it: all of them have been paid for. */
   async function saveImageItems(items, signal) {
     const images = []
+    let [lost, why] = [0, null]
     for (const item of items) {
       let buf
       let type
@@ -503,11 +505,13 @@ export function apply(ctx, config = {}) {
         const m = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(item.url)
         if (m) { type = m[1]; buf = Buffer.from(decodeURIComponent(m[3]), m[2] ? 'base64' : 'utf8') }
       } else if (typeof item.url === 'string') {
-        buf = await fetchImage(item.url, signal)
+        const again = (e) => { if (signal?.aborted || !/\(5\d\d\)|fetch failed|terminated/.test(e.message)) throw e; return fetchImage(item.url, signal) }
+        try { buf = await fetchImage(item.url, signal).catch(again) } catch (e) { if (signal?.aborted) throw e; lost += 1; why = why || e }
       }
       if (buf && buf.length) images.push(await saveMedia(buf, sniffExt(buf, type)))
     }
-    return images
+    if (why && !images.length) throw why
+    return { images, ...(lost ? { lost, why: why.message } : {}) }
   }
 
   async function generateImage(res, body, signal) {
@@ -530,9 +534,9 @@ export function apply(ctx, config = {}) {
     // A model that makes one picture at a time may turn the request down. The page asks for the rest itself.
     const up = await ask(n).catch((e) => { if (n > 1 && (e.upstream === 400 || e.upstream === 422)) return ask(1); throw e })
     const json = await up.json()
-    const images = await saveImageItems(Array.isArray(json.data) ? json.data.slice(0, n) : [], signal)
-    if (!images.length) return sendJson(res, 502, { error: 'The model returned no image' })
-    sendJson(res, 200, { images })
+    const saved = await saveImageItems(Array.isArray(json.data) ? json.data.slice(0, n) : [], signal)
+    if (!saved.images.length) return sendJson(res, 502, { error: 'The model returned no image' })
+    sendJson(res, 200, saved)
   }
 
   /** Ask the gateway for a video. Deliberately not tied to the page: once sent, the job exists and may be billed. */

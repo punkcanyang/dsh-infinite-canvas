@@ -1287,7 +1287,7 @@ test('copies carry settings and inner links, and nothing that came from a run', 
 
 test('every setting of every module survives a copy', () => {
   for (const [type, mod] of Object.entries(T.MODULES)) {
-    const params = Object.fromEntries((mod.params || []).map((p) => [p.key, p.kind === 'toggle' ? false : p.kind === 'number' ? 5 : p.kind === 'upload' ? `${MEDIA}a.png` : 'v']))
+    const params = Object.fromEntries((mod.params || []).map((p) => [p.key, p.kind === 'toggle' ? false : p.kind === 'number' ? 5 : p.kind === 'upload' ? `${MEDIA}a.png` : p.key === 'count' ? '3' : 'v']))
     const [copy] = T.readNodes(T.copyNodes({ notes: [{ id: 'x', type, x: 0, y: 0, w: 300, h: 300, params }], edges: [] }, ['x'])).notes
     assert.deepEqual(copy.params || {}, params, type)
   }

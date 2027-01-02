@@ -10,7 +10,7 @@ const until = async (check, label = 'condition') => { for (let i = 0; i < 400; i
 let mod
 globalThis.window = { __IC_TEST__: true, localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, __ModuleLoader__: { load(m) { mod = m } } }
 new Function('window', fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8'))(globalThis.window)
-mod.factory(() => ({ createElement() {} }))
+mod.factory(() => ({ createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(9).filter((x) => x != null && x !== '') }), Fragment: 'fragment', useRef: () => ({ current: null }), useEffect() {} }))
 const T = globalThis.window.__IC_TEST__
 
 const MEDIA = '/api/infinite-canvas/media/'
@@ -172,7 +172,7 @@ test('the picture of an older canvas is kept when another is asked for, and when
 test('a run that fails or is stopped leaves the pictures and the choice as they were', async () => {
   let c
   const o = { fail: false, stop: false }
-  c = make([four()], [], passes, (p) => { if (p !== '/image') return; if (o.stop) c.engine.stop(); if (o.fail) return json({ error: 'busy' }, 502) })
+  c = make([four()], [], passes, (p) => { if (p !== '/image') return; if (o.stop) { c.engine.stop(); throw Object.assign(new Error('aborted'), { name: 'AbortError' }) } if (o.fail) return json({ error: 'busy' }, 502) })
   await c.engine.runChanged()
   c.engine.pickImage('i', M('a3'))
   for (const how of ['fail', 'stop']) {
@@ -286,6 +286,322 @@ test('the choice and the results survive saving, and nothing from elsewhere gets
   for (const pick of ['x', 3, [], { url: 4 }, { url: 'https://evil/x.png' }]) assert.equal(bad({ pick }).pick, undefined)
   const copy = T.readNodes(JSON.stringify(T.copyNodes(c.store.get(), ['i']))).notes[0]
   assert.deepEqual([copy.params.count, copy.results, copy.pick, copy.outputs], ['4', undefined, undefined, {}])
+})
+
+const REVIEWED = [['i', 'image', 'r', 'image'], ['i', 'image', 'v', 'frame']]
+const videos = (c) => c.calls.filter((x) => x.path === '/video').map((x) => x.body.image && x.body.image.replace(MEDIA, '').replace('.png', ''))
+
+test('while a person is being asked about the pictures, no video is made from one of them', async () => {
+  const c = make([four(), look(), video()], REVIEWED, (f) => (f === 'a3' ? 'manual' : 20))
+  await c.engine.runChanged()
+  assert.deepEqual([videos(c), c.get('v').status, c.pending(), T.summary(c.store.get()).waiting], [[], 'idle', 0, true])
+  await c.engine.runChanged() // also when run is pressed once more before the answer
+  assert.deepEqual([videos(c), c.count('/image'), c.count('/review')], [[], 1, 4])
+  c.engine.resolveReview('r', true)
+  await c.engine.runChanged()
+  assert.deepEqual([videos(c), c.pending()], [['a3'], 0])
+  // One chosen by hand does not wait for anybody.
+  const d = make([four(), look(), video()], REVIEWED, () => 'manual')
+  await d.engine.runNode('i')
+  d.engine.pickImage('i', M('a2'))
+  await d.engine.runChanged()
+  assert.deepEqual([videos(d), d.review().url, d.get('r').status], [['a2'], M('a2'), 'manual']) // and that is the one the review asks about
+  d.engine.resolveReview('r', true)
+  assert.deepEqual([d.get('i').pick.url, d.pending()], [M('a2'), 0])
+})
+
+test('while a review has not finished, no video is made either, and the next run pays for one', async () => {
+  let broken = true
+  const c = make([four(), look(), video()], REVIEWED, scores({ a1: 20, a2: 30, a3: 95, a4: 10 }), (p, b) => (broken && p === '/review' && b.image === M('a4') ? json({ error: 'busy' }, 502) : undefined))
+  await c.engine.runChanged()
+  assert.deepEqual([videos(c), c.get('v').error, c.get('r').status], [[], 'notChosen', 'error'])
+  broken = false
+  await c.engine.runChanged()
+  assert.deepEqual([videos(c), c.count('/review'), c.pending(), c.get('v').error], [['a3'], 5, 0, null])
+})
+
+test('a picture turned down by a person: the next doubtful one is asked about, then the best of the rest goes on', async () => {
+  const c = make([four(), look(), video()], REVIEWED, (f) => ({ a1: 'manual', a2: 20, a3: 66, a4: 'manual' })[f])
+  await c.engine.runChanged()
+  assert.equal(c.review().url, M('a1'))
+  c.engine.resolveReview('r', false)
+  assert.deepEqual([c.get('r').status, c.review().url], ['manual', M('a4')])
+  c.engine.resolveReview('r', false)
+  assert.deepEqual([c.get('r').status, c.review().url, c.get('i').pick.url], ['done', M('a3'), M('a3')])
+  await c.engine.runChanged()
+  assert.deepEqual([videos(c), c.count('/review'), c.pending()], [['a3'], 4, 0])
+})
+
+test('two reviews that each doubt the picture the other passed ask a person', async () => {
+  const by = { p: { a1: 'manual', a2: 85, a3: 10, a4: 10 }, q: { a1: 76, a2: 'manual', a3: 52, a4: 10 } }
+  const both = [['i', 'image', 'p', 'image'], ['i', 'image', 'q', 'image'], ['i', 'image', 'v', 'frame']]
+  const start = async () => { const c = make([four(), look('p', { autoRetry: false }), look('q', { autoRetry: false }), video()], both, (f, who) => by[who][f]); await c.engine.runChanged(); return c }
+  const c = await start()
+  assert.deepEqual([c.get('q').status, c.review('p').url, c.review('q').url, videos(c)], ['manual', M('a2'), M('a2'), []])
+  c.engine.resolveReview('q', true)
+  await c.engine.runChanged()
+  assert.deepEqual([videos(c), c.review('p').url, c.pending(), c.count('/review')], [['a2'], M('a2'), 0, 8])
+  const d = await start()
+  d.engine.resolveReview('q', false) // now the other one is the picture nobody has turned down
+  assert.deepEqual([d.get('p').status, d.review('q').url, d.review('p').url], ['manual', M('a1'), M('a1')])
+  d.engine.resolveReview('p', true)
+  await d.engine.runChanged()
+  assert.deepEqual([videos(d), d.pending(), d.count('/review')], [['a1'], 0, 8])
+  // Also when the review that cannot judge it was not run again: the video waits for the answer.
+  let broken = true
+  const again = { p: { a1: 'manual', a2: 'manual', a3: 99, a4: 63 }, q: { a1: 38, a2: 84, a3: 61, a4: 57 } }
+  const e = make([four(), look('p', { autoRetry: false }), look('q', { autoRetry: false }), video()], both, (f, who) => again[who][f], (path, b) => (broken && path === '/review' && b.criteria[0].text === 'q' ? json({ error: 'busy' }, 502) : undefined))
+  await e.engine.runChanged()
+  assert.deepEqual([e.get('p').status, e.get('q').status, videos(e)], ['done', 'error', []])
+  broken = false
+  await e.engine.runChanged()
+  assert.deepEqual([e.get('p').status, e.review('p').url, e.count('/review'), videos(e)], ['manual', M('a2'), 12, []])
+  e.engine.resolveReview('p', true)
+  await e.engine.runChanged()
+  assert.deepEqual([videos(e), e.pending()], [['a2'], 0])
+})
+
+test('following the choice of a person, a review that cannot judge it waits, and so does what hangs on it', async () => {
+  const c = make([four(), look(), video()], [['i', 'image', 'r', 'image'], ['r', 'pass', 'v', 'frame']], (f) => (f === 'a2' ? 'manual' : 95))
+  await c.engine.runNode('i')
+  c.engine.pickImage('i', M('a2'))
+  await c.engine.runChanged()
+  assert.deepEqual([c.get('r').status, c.review().url, videos(c)], ['manual', M('a2'), []])
+  c.engine.resolveReview('r', true)
+  await c.engine.runChanged()
+  assert.deepEqual(videos(c), ['a2'])
+})
+
+test('passing the first picture moves the other review too', async () => {
+  const c = make([four(), look('p'), look('q', { autoRetry: false })], [['i', 'image', 'p', 'image'], ['i', 'image', 'q', 'image']], (f, who) => (who === 'p' ? 'manual' : { a1: 75, a2: 72, a3: 95, a4: 80 }[f]))
+  await c.engine.runChanged()
+  c.engine.resolveReview('p', true)
+  assert.deepEqual([T.chosenOf(c.get('i')), c.get('i').pick.byHand, c.file('q', 'pass')], [M('a1'), true, 'a1'])
+})
+
+test('a choice made by a person in any of the three ways outlasts another review; one made by a review does not', async () => {
+  const links = [['i', 'image', 'r', 'image'], ['i', 'image', 's', 'image']]
+  for (const how of ['node', 'review', 'pass', 'nobody']) {
+    const c = make([four(), look('r', { autoRetry: false }), look('s', { autoRetry: false, criteria: '' })], links, (f, who) => (who === 'r' ? (how === 'pass' ? (f === 'a2' ? 'manual' : 10) : { a1: 71, a2: 72, a3: 95, a4: 80 }[f]) : { a1: 99, a2: 71, a3: 71, a4: 71 }[f]))
+    c.store.set((d) => ({ ...d, edges: d.edges.slice(0, 1) }))
+    await c.engine.runNode('r')
+    if (how === 'node') c.engine.pickImage('i', M('a2'))
+    if (how === 'review') c.engine.pickVersion('r', M('a2'))
+    if (how === 'pass') c.engine.resolveReview('r', true)
+    // Another review takes the place of the first.
+    c.store.set((d) => ({ ...d, notes: d.notes.filter((n) => n.id !== 'r'), edges: [] }))
+    c.engine.connect('i', 'image', 's', 'image')
+    c.engine.setParams('s', { criteria: 's|1' })
+    await c.engine.runChanged()
+    assert.deepEqual([c.get('i').pick.url, c.review('s').url], how === 'nobody' ? [M('a1'), M('a1')] : [M('a2'), M('a2')], how)
+  }
+})
+
+test('the winner is written down although the last attempt at the pictures failed', async () => {
+  let fail = false
+  const c = make([four(), look(), video()], REVIEWED, (f, who) => (who === 'r' ? { a1: 20, a2: 30, a3: 95, a4: 40 } : { a1: 20, a2: 30, a3: 75, a4: 99 })[f], (p) => (fail && p === '/image' ? json({ error: 'busy' }, 502) : undefined))
+  await c.engine.runChanged()
+  fail = true
+  await c.engine.runNode('i')
+  assert.deepEqual([c.get('i').status, c.states().i], ['error', 'fresh'])
+  c.engine.setParams('r', { criteria: 'other|1' })
+  await c.engine.runChanged()
+  assert.deepEqual([c.get('i').pick.url, c.review().url, videos(c), c.pending()], [M('a4'), M('a4'), ['a3', 'a4'], 0])
+})
+
+test('one of two reviews run alone still chooses among the pictures it had made', async () => {
+  const by = { p: { a3: 95 }, q: { a3: 95 }, 'strict': { b3: 95 } }
+  const c = make([four(), look('p', { autoRetry: false }), look('q', { maxRetries: 1 }), video()], [['i', 'image', 'p', 'image'], ['i', 'image', 'q', 'image'], ['i', 'image', 'v', 'frame']], (f, who) => by[who][f] || 30)
+  await c.engine.runChanged()
+  c.engine.setParams('q', { criteria: 'strict|1' })
+  await c.engine.runNode('q')
+  assert.deepEqual([c.get('i').pick.url, c.review('q').url], [M('b3'), M('b3')])
+  await c.engine.runNode('v')
+  assert.deepEqual(videos(c), ['a3', 'b3'])
+})
+
+test('a review that reads another one stands for the picture that one has chosen', async () => {
+  const links = [['i', 'image', 'p', 'image'], ['i', 'image', 'q', 'image'], ['p', 'report', 'q', 'brief'], ['i', 'image', 'v', 'frame'], ['q', 'pass', 'w', 'frame']]
+  for (const redo of [false, true]) {
+    const by = { p: { a1: 20, a2: 75, a3: 95, a4: 30 }, q: { a1: 20, a2: 99, a3: 75, a4: 80 } }
+    const c = make([four(), look('p', { autoRetry: false }), look('q', { autoRetry: redo }), video(), video('w')], links, (f, who) => by[who][f])
+    await c.engine.runChanged()
+    assert.deepEqual([c.get('i').pick.url, c.review('p').url, c.review('q').url, videos(c), c.pending()], [M('a3'), M('a3'), M('a3'), ['a3', 'a3'], 0], `redo ${redo}`)
+    c.calls.length = 0
+    await c.engine.runChanged()
+    assert.equal(c.calls.length, 0)
+    c.engine.pickImage('i', M('a4'))
+    await c.engine.runChanged()
+    assert.deepEqual([c.get('i').pick.url, c.review('p').url, c.review('q').url, c.pending()], [M('a4'), M('a4'), M('a4'), 0])
+  }
+})
+
+test('stopped while the pictures are made again, the best so far is the one passed on', async () => {
+  let c
+  c = make([four(), look(), video()], REVIEWED, scores({ a1: 10, a2: 20, a3: 66, a4: 30 }), (p, b, o) => { if (p === '/image' && o.images === 1) { c.engine.stop(); throw Object.assign(new Error('aborted'), { name: 'AbortError' }) } })
+  await c.engine.runChanged()
+  assert.deepEqual([c.get('i').pick.url, c.review().url], [M('a3'), M('a3')])
+  c.engine.setParams('r', { autoRetry: false })
+  await c.engine.runChanged()
+  assert.deepEqual([videos(c), c.pending()], [['a3'], 0])
+})
+
+test('a review that comes back stands for what has been chosen since', async () => {
+  const links = [...REVIEWED, ['r', 'pass', 'w', 'frame']]
+  const judge = scores({ a1: 75, a2: 72, a3: 95, a4: 80 })
+  for (const how of ['linked again', 'unlink undone', 'removal undone']) {
+    const c = make([four(), look(), video(), video('w')], links, judge)
+    await c.engine.runChanged()
+    if (how === 'removal undone') c.engine.history.edit((d) => ({ ...d, notes: d.notes.filter((n) => n.id !== 'r'), edges: d.edges.filter((e) => e.to !== 'r' && e.from !== 'r') }))
+    else c.engine.history.edit((d) => ({ ...d, edges: d.edges.filter((e) => e.to !== 'r') }))
+    c.engine.pickImage('i', M('a1'))
+    if (how === 'linked again') c.engine.connect('i', 'image', 'r', 'image'); else c.engine.undo()
+    assert.deepEqual([c.review().url, c.review().picked, c.get('i').pick.url, c.states().r, c.states().w], [M('a1'), true, M('a1'), 'fresh', 'stale'], how)
+    await c.engine.runChanged()
+    assert.deepEqual([videos(c).slice(2), c.count('/review')], [['a1', 'a1'], 4], how)
+  }
+})
+
+test('stopping keeps the pictures that have come, without replacing those in use', async () => {
+  let [c, asks, stopAt] = [null, 0, 3]
+  const one = (p, b, o) => { if (p !== '/image') return; asks += 1; if (asks === stopAt) { return (async () => { await tick(15); c.engine.stop(); throw Object.assign(new Error('aborted'), { name: 'AbortError' }) })() } if (asks > stopAt) return new Promise((_, no) => setTimeout(() => tick(20).then(() => no(Object.assign(new Error('aborted'), { name: 'AbortError' }))), 1)); return json({ images: [M(`s${asks}`)] }) }
+  c = make([four(), video()], [['i', 'image', 'v', 'frame']], passes, one)
+  await c.engine.runChanged()
+  assert.deepEqual([c.get('i').status, c.get('i').outputs.image.urls, c.get('i').outputs.image.asked, videos(c)], ['interrupted', [M('s1'), M('s2')], 4, []])
+  asks = 10; stopAt = 99
+  await c.engine.runNode('i')
+  c.engine.pickImage('i', M('s13'))
+  await c.engine.runChanged()
+  asks = 20; stopAt = 23
+  await c.engine.runNode('i')
+  assert.deepEqual([c.get('i').pick.url, c.states(), T.resultsOf(c.get('i')).map((r) => r.value.urls.length)], [M('s13'), { i: 'fresh', v: 'fresh' }, [2, 4, 2]])
+  c.engine.showResult('i', 2)
+  assert.equal(T.chosenOf(c.get('i')), M('s21'))
+})
+
+test('pictures that were made but got lost are not bought again', async () => {
+  const c = make([four()], [], passes, (p) => (p === '/image' ? json({ images: [M('a1'), M('a2'), M('a3')], lost: 1, why: 'The image could not be downloaded (503)' }) : undefined))
+  await c.engine.runChanged()
+  assert.deepEqual([c.count('/image'), c.get('i').outputs.image.asked, c.get('i').outputs.image.why], [1, 4, 'The image could not be downloaded (503)'])
+})
+
+test('the note about missing pictures stays when a review has chosen', async () => {
+  let asks = 0
+  const c = make([four(), look()], [['i', 'image', 'r', 'image']], scores({ o1: 75, o2: 95 }), (p) => (p === '/image' ? ((asks += 1) > 2 ? json({ error: 'no credit' }, 502) : json({ images: [M(`o${asks}`)] })) : undefined))
+  await c.engine.runChanged()
+  assert.deepEqual([c.get('i').pick.url, c.get('i').outputs.image.asked, c.get('i').outputs.image.why, c.states().i], [M('o2'), 4, 'no credit', 'fresh'])
+})
+
+test('never more than four, and no more than were asked for', async () => {
+  const c = make([four('i', { count: '99' }), video()], [['i', 'image', 'v', 'frame']], passes, (p, b, o) => { if (p === '/image') { o.images += 1; return json({ images: b.n ? [M('a1')] : [M(`x${o.images}`), M(`y${o.images}`)] }) } })
+  await c.engine.runChanged()
+  assert.deepEqual([c.calls.find((x) => x.path === '/image').body.n, c.count('/image'), c.get('i').outputs.image.urls.length], [4, 4, 4])
+  for (const [bad, good] of [['99', '4'], [7, '4'], ['2.5', '2'], ['x', '1'], [3, '3']]) {
+    assert.equal(T.normalizeDoc({ version: 2, notes: [{ id: 'i', type: 'image', x: 0, y: 0, w: 1, h: 1, params: { count: bad } }], edges: [] }).notes[0].params.count, good)
+  }
+  for (const strange of [{ toString: 1 }, {}, 'x', null]) {
+    const n = T.normalizeDoc({ version: 2, notes: [{ id: 'i', type: 'image', x: 0, y: 0, w: 1, h: 1, params: {}, status: 'done', outputs: { image: { type: 'image', urls: [M('a'), M('b')], asked: strange, why: {} } }, results: [{ value: { type: 'image', urls: [M('c')], asked: strange, why: {} } }] }], edges: [] }).notes[0]
+    assert.deepEqual([n.outputs.image, n.results[0].value], [{ type: 'image', urls: [M('a'), M('b')] }, { type: 'image', urls: [M('c')] }])
+  }
+})
+
+test('a new result asked for by hand is not weighed against the old ones', async () => {
+  const c = make([four(), look('r', { autoRetry: false })], [['i', 'image', 'r', 'image']], (f) => (f[0] === 'a' ? 99 : 75))
+  await c.engine.runChanged()
+  await c.engine.runNode('i')
+  await c.engine.runChanged()
+  assert.deepEqual([T.chosenOf(c.get('i')), c.review().url], [M('b1'), M('b1')])
+})
+
+test('pictures keep the number they have on the node, and rounds are told apart', async () => {
+  const c = make([four(), look('r', { maxRetries: 1 })], [['i', 'image', 'r', 'image']], scores({ a1: 20, a2: 30, a3: 10, a4: 5, b1: 20, b2: 20, b3: 95, b4: 20 }))
+  await c.engine.runChanged()
+  assert.deepEqual(c.review().versions.map((v) => v.round), [1, 1, 1, 1, 2, 2, 2, 2])
+  assert.match(c.get('r').outputs.report.text, /versionScores/)
+})
+
+test('pictures made together are dropped from the list together', async () => {
+  const c = make([four(), look('r', { maxRetries: 5 })], [['i', 'image', 'r', 'image']], (f) => 10 + (f.charCodeAt(0) * 7 + Number(f[1]) * 13) % 50, (p, b, o) => { if (p === '/image') { o.images += 1; return json({ images: [1, 2, 3, 4].map((i) => M(`${String.fromCharCode(96 + o.images)}${i}`)) }) } })
+  await c.engine.runChanged()
+  assert.equal(c.review().versions.length, 24)
+  c.engine.setParams('r', { criteria: 'other|1' })
+  await c.engine.runChanged()
+  const sets = new Map()
+  for (const v of c.review().versions) sets.set(v.from.urls[0], (sets.get(v.from.urls[0]) || 0) + 1)
+  assert.ok(c.review().versions.length <= 24 && [...sets.values()].every((n) => n === 4), JSON.stringify([...sets]))
+})
+
+test('the question says when a video would be made before the review has chosen', async () => {
+  const c = make([four(), look(), video()], REVIEWED, passes)
+  assert.equal(c.engine.costOf(['v'], false).early, 1)
+  assert.equal(c.engine.costOf(allOf(c), false).early, 0)
+  await c.engine.runChanged()
+  c.engine.setParams('v', { prompt: 'other' })
+  assert.equal(c.engine.costOf(['v'], false).early, 0)
+  const text = JSON.stringify(T.ConfirmRun({ ask: { cost: c.engine.costOf(['v'], false) }, engine: c.engine, t: (k) => k }))
+  assert.ok(!text.includes('confirmEarly') && !text.includes('confirmImages'))
+  const more = JSON.stringify(T.ConfirmRun({ ask: { cost: { ...c.engine.costOf(['v'], false), early: 1, images: 4 } }, engine: c.engine, t: (k) => k }))
+  assert.ok(more.includes('confirmEarly') && more.includes('confirmImages'))
+})
+
+test('the grid: a click chooses that picture, and the arrows go the right way', async () => {
+  const c = make([four()], [], passes)
+  for (let i = 0; i < 3; i += 1) await c.engine.runNode('i')
+  const all = (el, test) => (!el || typeof el !== 'object' ? [] : [...(test(el) ? [el] : []), ...(el.children || []).flatMap((x) => all(x, test))])
+  const draw = (running = false) => T.Pictures({ node: c.get('i'), value: c.get('i').outputs.image, engine: c.engine, running, t: (k) => k })
+  const tiles = () => all(draw(), (x) => /dic-cand-pick/.test(x.props.className || ''))
+  const arrow = (word) => all(draw(), (x) => x.props.title === word)[0].props
+  const event = { currentTarget: { disabled: false } }
+  tiles()[2].props.onClick()
+  assert.deepEqual([c.get('i').pick.url, tiles().map((x) => x.props['aria-pressed'])], [M('c3'), [false, false, true, false]])
+  assert.deepEqual([arrow('olderResult').disabled, arrow('newerResult').disabled], [false, true])
+  arrow('olderResult').onClick(event)
+  assert.equal(c.file('i', 'image'), 'b1')
+  arrow('olderResult').onClick(event)
+  assert.deepEqual([c.file('i', 'image'), arrow('olderResult').disabled], ['a1', true])
+  arrow('newerResult').onClick(event)
+  assert.equal(c.file('i', 'image'), 'b1')
+  assert.ok(all(draw(true), (x) => /dic-cand-pick|dic-icon-btn/.test(x.props.className || '')).every((x) => x.props.disabled))
+  c.store.set((d) => ({ ...d, notes: d.notes.map((n) => ({ ...n, outputs: { image: { type: 'image', urls: [M('z')], asked: 4, why: 'no credit' } } })) }))
+  assert.match(JSON.stringify(draw()), /fewImagesWhy/)
+})
+
+test('random canvases with failures and questions for a person: a video is never made from a picture that is still open', async () => {
+  let seed = 11
+  const rnd = (n) => { seed = (seed + 0x6d2b79f5) | 0; let x = Math.imul(seed ^ (seed >>> 15), 1 | seed); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) % n }
+  let [asked, broke, once] = [0, 0, 0]
+  for (let round = 0; round < 1200; round += 1) {
+    const notes = [four('i', { count: String(2 + rnd(3)) }), video()]
+    const edges = [['i', 'image', 'v', 'frame']]
+    for (let k = 0; k < 1 + rnd(3); k += 1) {
+      notes.push(look(`r${k}`, { autoRetry: rnd(3) === 0, maxRetries: 1 }))
+      edges.push(['i', 'image', `r${k}`, 'image'])
+      if (k && rnd(3) === 0) edges.push([`r${k - 1}`, 'report', `r${k}`, 'brief'])
+    }
+    const c = make(notes, edges, () => (rnd(4) === 0 ? 'manual' : 30 + rnd(70)), (p) => (p === '/review' && rnd(8) === 0 ? json({ error: 'busy' }, 502) : undefined))
+    const linked = edges.some((e) => e[3] === 'brief')
+    const byHand = new Set()
+    for (let go = 0; go < 12; go += 1) {
+      await c.engine.runChanged()
+      const waiting = c.store.get().notes.filter((n) => n.status === 'manual')
+      if (c.store.get().notes.some((n) => n.status === 'error')) { broke += 1; continue }
+      if (!waiting.length) { if (!c.pending()) break; continue }
+      asked += 1
+      c.engine.resolveReview(waiting[0].id, rnd(2) === 0)
+      const pick = c.get('i').pick
+      if (pick && pick.byHand) byHand.add(pick.url.replace(MEDIA, '').replace('.png', '')) // whoever changes their mind after a run pays for another video
+    }
+    if (c.store.get().notes.some((n) => n.status === 'error' || n.status === 'manual')) continue
+    await c.engine.runChanged()
+    assert.equal(c.pending(), 0, `round ${round}`)
+    assert.ok(c.states().v === 'fresh', `round ${round}`)
+    if (!linked) {
+      assert.ok(videos(c).slice(0, -1).every((x) => byHand.has(x)) && new Set(videos(c)).size === videos(c).length, `round ${round}: ${videos(c)}`)
+      once += videos(c).length === 1 ? 1 : 0
+      for (const r of notes.filter((n) => n.type === 'review.image')) assert.equal(c.review(r.id).url, T.chosenOf(c.get('i')), `round ${round} ${r.id}`)
+    }
+  }
+  assert.ok(asked > 50 && broke > 50 && once > 300, `${asked} ${broke} ${once}`)
 })
 
 test('random canvases with several pictures: no more than announced, one picture everywhere, and an unchanged second run sends nothing', async () => {
