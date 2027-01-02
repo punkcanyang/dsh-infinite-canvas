@@ -50,7 +50,7 @@ function openWindow(net = {}) {
     if (net.after) await net.after(call, res)
     return res
   }
-  const sooner = (fn, ms, ...rest) => setTimeout(fn, Math.min(ms || 0, 8), ...rest)
+  const sooner = (fn, ms, ...rest) => setTimeout(fn, ms >= 1e5 ? ms : Math.min(ms || 0, 8), ...rest)
   new Function('window', 'fetch', 'setTimeout', source)(window, go, sooner)
   mod.factory(() => ({ createElement() {} }))
   const T = window.__IC_TEST__
@@ -312,13 +312,14 @@ test('bringing back a canvas that was deleted elsewhere keeps what this window h
   await a.boards.remove('back-1')
   b.write(ib, 'n', 'long and unsaved'); await ib.flush()
   assert.equal(clash(ib), 'gone')
+  await b.boards.refresh() // the library was opened to get there
   await b.boards.restore((await api('/trash')).boards.find((x) => x.name === 'back-1').file, 'back-1')
   const { open, active } = b.boards.tabs.get()
   assert.equal(active, 'back-1')
   const again = b.boards.instance('back-1'); await until(() => again.state.get().status === 'ready')
   assert.deepEqual([textsOf(again.store.get()), clash(again)], [['0'], null])
   const other = open.find((x) => b.boards.instance(x) === ib)
-  assert.deepEqual([textsOf(onDisk(`${other}.json`)), clash(ib)], [['long and unsaved'], null])
+  assert.deepEqual([textsOf(onDisk(`${other}.json`)), onDisk(`${other}.json`).name, clash(ib)], [['long and unsaved'], 'back-1 copySuffix', null])
 })
 
 test('a canvas that was deleted elsewhere and brought back can be saved again', async () => {
@@ -408,7 +409,8 @@ test('names: none is made up, and one given by an earlier version counts', async
   const saved = await api('/boards/zyxwvutmx9pjfc0', { base: got.rev, doc: doc(note('n', 'first'), note('m', '')) })
   assert.deepEqual([saved.meta.name, saved.meta.hint], ['', 'first'])
   fs.writeFileSync(path.join(dir, 'storyboard2026.json'), JSON.stringify(doc(note('n', 'shot'))))
-  assert.equal((await listed()).find((x) => x.id === 'storyboard2026').name, 'storyboard2026')
+  fs.writeFileSync(path.join(dir, 'newmaterial.json'), JSON.stringify(doc(note('n', 'shot'))))
+  for (const id of ['storyboard2026', 'newmaterial']) assert.equal((await listed()).find((x) => x.id === id).name, id)
   // 2.10 renamed one in the list, and saved and duplicated another with the old name still in the file.
   for (const id of ['ren-1', 'ren-2']) await api(`/boards/${id}`, { name: 'First', doc: doc(note('n', id)) })
   const list = JSON.parse(fs.readFileSync(index, 'utf8'))
@@ -471,4 +473,48 @@ test('what came of an import is there to read later, and one runs at a time', as
   assert.equal(await w.boards.takeIn(file('PK broken', 'c.zip')), false)
   assert.ok(w.boards.importing.get().error && !w.boards.importing.get().busy)
   assert.equal((await listed()).filter((x) => x.name === 'taken in').length, 1)
+})
+
+test('a video that came in and a click are still no reason to save, in a window that only looks on', async () => {
+  await api('/boards/look-2', { name: 'look-2', doc: doc(note('n', '0', { z: 1 }), JOB) })
+  const [a, b] = [openWindow({ before: (c) => (c.path.startsWith('/video/') ? new Response('{"status":"running"}') : null) }), openWindow({ before: arrives })]
+  b.T.FETCHED.wait = 1e6
+  const [ia, ib] = [await a.open('look-2'), await b.open('look-2')]
+  await until(() => (ib.store.get().notes[1].outputs.video || {}).url)
+  ib.engine.update('n', { z: 9 }); await ib.flush(); await tick(30)
+  const sent = b.saves().length
+  a.write(ia, 'n', 'a'); const saved = await ia.flush()
+  a.boards.disposeAll(); b.boards.disposeAll() // one of them would ask for its video for ever
+  assert.deepEqual([sent, saved], [0, true])
+})
+
+test('what undo brought back after an unanswered save is not replaced unseen', async () => {
+  for (const how of ['again', 'close']) {
+    const id = `undo-${how}`
+    let [lose, off] = [false, false]
+    await api(`/boards/${id}`, { name: id, doc: doc(note('n', 'good'), note('m', '')) })
+    const a = openWindow({ before: () => { if (off) throw new TypeError('network') }, after: (c) => { if (lose && c.body && c.body.doc) { off = true; throw new TypeError('network') } } }); const b = openWindow()
+    const ia = await a.open(id)
+    lose = true; a.write(ia, 'n', ''); await ia.flush()
+    const ib = await b.open(id); b.write(ib, 'm', 'b')
+    ia.engine.undo(); assert.equal(a.boards.unsaved(), true)
+    await ib.flush(); lose = false; off = false
+    if (how === 'again') { await ia.flush(); assert.deepEqual([clash(ia), textsOf(ia.store.get())[0]], ['changed', 'good']); assert.equal(a.boards.unsaved(), true) }
+    await ia.dispose()
+    const all = (await listed()).filter((x) => x.name.startsWith(id)).map((x) => textsOf(onDisk(`${x.id}.json`)).join())
+    assert.ok(all.includes('good,') && all.includes(',b'), `${how}: ${all.join(' | ')}`)
+  }
+})
+
+test('a canvas whose last change cannot be saved is not deleted without it', async () => {
+  let cut = false
+  const w = openWindow({ before: (c) => { if (cut && c.body && c.body.doc) throw new TypeError('network') } })
+  await api('/boards/del-2', { name: 'del-2', doc: doc(note('n', 'old')) })
+  const inst = await w.open('del-2')
+  cut = true; w.write(inst, 'n', 'an hour of work')
+  await assert.rejects(w.boards.remove('del-2'))
+  assert.ok(w.boards.tabs.get().open.includes('del-2') && fs.existsSync(path.join(dir, 'del-2.json')))
+  cut = false; await w.boards.remove('del-2')
+  const gone = (await api('/trash')).boards.find((x) => x.name === 'del-2')
+  assert.deepEqual(textsOf(JSON.parse(fs.readFileSync(path.join(dir, '.trash', gone.file), 'utf8'))), ['an hour of work'])
 })

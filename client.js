@@ -323,7 +323,7 @@ window.__ModuleLoader__.load({
         exportPack: '连素材一起导出（zip）', packMissing: '已导出，但有 {n} 个素材已经不在这台电脑上，没能放进去', importMissing: '已导入「{name}」，但有 {n} 个素材不在文件里，要重新上传或重跑', importing: '正在导入…',
         'err.bad-pack': '这个 zip 读不出画布：文件不完整，或者里面没有画布', 'err.pack-too-large': '素材合计超过 4 GB，放不进一个文件',
         media: '素材', mediaTotal: '共 {n} 个，占 {size}', mediaUnusedOnly: '没用到的', mediaAll: '全部', mediaNone: '还没有素材', mediaAllUsed: '没有可以清理的素材', mediaUnused: '没有画布用到', mediaFresh: '刚生成，先留着', mediaDeleted: '只有最近删除的画布用到', mediaOpen: '打开着的画布还可能用到', mediaUsedBy: '用在 {names}',
-        mediaClean: '把没用到的移到废纸篓（{n} 个，{size}）', mediaCleanAsk: '把 {n} 个素材移到废纸篓？一共 {size}', mediaCleanGo: '移到废纸篓', mediaCleaned: '已把 {n} 个素材移到废纸篓', mediaCleanedTo: '已移走 {n} 个素材，放在 {dir}', mediaMore: '还有 {n} 个没有列出', mediaOne: '移到废纸篓', mediaStuck: '有 {n} 个移不走，可能被锁定了', mediaUnlinked: '{dir} 里没有一张画布用到任何素材。如果换过存档位置，或外接硬盘没接上，先别清理。', 'err.no-boards-folder': '找不到放画布的文件夹，没法判断哪些素材还在用',
+        mediaClean: '把没用到的移到废纸篓（{n} 个，{size}）', mediaCleanAsk: '把 {n} 个素材移到废纸篓？一共 {size}', mediaCleanGo: '移到废纸篓', mediaCleaned: '已把 {n} 个素材移到废纸篓', mediaCleanedTo: '已移走 {n} 个素材，放在 {dir}', mediaMore: '还有 {n} 个没有列出', mediaOne: '移到废纸篓', mediaStuck: '有 {n} 个移不走，可能被锁定了', mediaDoubtful: '这些素材可能还有别的画布在用：现在只看了 {dir}。如果换过存档位置，或外接硬盘没接上，先别清理。', 'err.no-boards-folder': '找不到放画布的文件夹，没法判断哪些素材还在用',
         importInvalid: '不是有效的画布文件', justNow: '刚刚', minutesAgo: '{n} 分钟前', hoursAgo: '{n} 小时前', daysAgo: '{n} 天前',
         'st.manual': '待人工', 'st.interrupted': '已中断',
         unparseable: '模型的回答读不懂，没有替你做决定', reviewUnparseable: '审核模型的回答读不懂，没有打分，也不会触发重做',
@@ -430,7 +430,7 @@ window.__ModuleLoader__.load({
         exportPack: 'Export with media (zip)', packMissing: 'Exported without {n} of its media files, no longer on this computer', importMissing: 'Imported "{name}" without {n} of its media files, which the file did not hold: upload them again or run those nodes', importing: 'Importing…',
         'err.bad-pack': 'No canvas could be read from this zip: it is incomplete, or there is none in it', 'err.pack-too-large': 'The media add up to more than 4 GB, which is too much for one file',
         media: 'Media', mediaTotal: '{n} files, {size}', mediaUnusedOnly: 'Unused', mediaAll: 'All', mediaNone: 'No media yet', mediaAllUsed: 'Nothing to clear out', mediaUnused: 'Used by no canvas', mediaFresh: 'Just made, kept for now', mediaDeleted: 'Used only by recently deleted canvases', mediaOpen: 'An open canvas may still need it', mediaUsedBy: 'Used in {names}',
-        mediaClean: 'Move unused to the Trash ({n}, {size})', mediaCleanAsk: 'Move {n} of these files to the Trash? Together {size}', mediaCleanGo: 'Move to Trash', mediaCleaned: 'Moved to the Trash: {n}', mediaCleanedTo: 'Moved to {dir}: {n}', mediaMore: '{n} more not shown', mediaOne: 'Move to Trash', mediaStuck: '{n} could not be moved and may be locked', mediaUnlinked: 'No canvas in {dir} uses any of these files. If the save folder was changed, or its disk is not connected, do not clear anything yet.', 'err.no-boards-folder': 'The folder with the canvases is not there, so nobody can tell which media are still used',
+        mediaClean: 'Move unused to the Trash ({n}, {size})', mediaCleanAsk: 'Move {n} of these files to the Trash? Together {size}', mediaCleanGo: 'Move to Trash', mediaCleaned: 'Moved to the Trash: {n}', mediaCleanedTo: 'Moved to {dir}: {n}', mediaMore: '{n} more not shown', mediaOne: 'Move to Trash', mediaStuck: '{n} could not be moved and may be locked', mediaDoubtful: 'Canvases kept elsewhere may still use some of these files: only {dir} was looked at. If the save folder was changed, or its disk is not connected, do not clear anything yet.', 'err.no-boards-folder': 'The folder with the canvases is not there, so nobody can tell which media are still used',
         importInvalid: 'Not a valid canvas file', justNow: 'just now', minutesAgo: '{n} min ago', hoursAgo: '{n} h ago', daysAgo: '{n} d ago',
         'st.manual': 'Needs you', 'st.interrupted': 'Interrupted',
         unparseable: 'The model\'s reply could not be read, so no branch was chosen', reviewUnparseable: 'The reviewer\'s reply could not be read. Nothing was scored and no redo was started',
@@ -2917,6 +2917,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
     function UploadField({ spec, node, engine, t }) {
       const p = node.params || {};
       const letGo = useRef(null);
+      const here = useRef(true);
       const fileRef = useRef(null);
       const recRef = useRef(null);
       const [busy, setBusy] = useState(false);
@@ -2937,29 +2938,40 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const f = e.target.files && e.target.files[0];
         e.target.value = '';
         if (f) send(f, f.name);
+        free();
       };
+      // Held from before the dialog or the question about the microphone: coming back from those is when this window looks for a newer version.
+      const keep = () => { if (letGo.current) letGo.current(); letGo.current = engine.hold(); };
+      const free = () => { if (letGo.current) letGo.current(); letGo.current = null; };
       const toggleRecord = async () => {
         if (recording && recRef.current) { recRef.current.stop(); return; }
+        keep();
         try {
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const off = () => stream.getTracks().forEach((tr) => tr.stop());
+          if (!here.current) { off(); free(); return; }
           const rec = new MediaRecorder(stream);
           const chunks = [];
           rec.ondataavailable = (ev) => { if (ev.data.size) chunks.push(ev.data); };
           rec.onstop = () => {
-            stream.getTracks().forEach((tr) => tr.stop());
+            off();
             setRecording(false);
             recRef.current = null;
             const type = rec.mimeType || 'audio/webm';
             send(new Blob(chunks, { type }), `recording.${type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm'}`);
-            if (letGo.current) letGo.current();
+            free();
           };
-          rec.start();
-          letGo.current = engine.hold();
+          try { rec.start(); } catch (e) { off(); throw e; }
           recRef.current = rec;
           setRecording(true);
-        } catch (e) { setError(tf(t, 'micError', { msg: String(e.message || e) })); }
+        } catch (e) { free(); setError(tf(t, 'micError', { msg: String(e.message || e) })); }
       };
-      useEffect(() => () => { if (recRef.current) recRef.current.stop(); }, []);
+      useEffect(() => {
+        here.current = true;
+        const input = fileRef.current;
+        if (input) input.addEventListener('cancel', free);
+        return () => { here.current = false; if (input) input.removeEventListener('cancel', free); if (recRef.current) recRef.current.stop(); else free(); };
+      }, []);
 
       return h('div', { className: 'dic-field' },
         p.url ? h('div', { className: 'dic-preview' },
@@ -2967,7 +2979,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
             : spec.media === 'video' ? h('video', { src: p.url, controls: true, playsInline: true, preload: 'metadata' }) : h('audio', { src: p.url, controls: true, preload: 'metadata' })) : null,
         h('div', { className: 'dic-row' },
           h('input', { ref: fileRef, type: 'file', accept: spec.accept, style: { display: 'none' }, onChange: onFile }),
-          h('button', { type: 'button', className: 'dic-ghost', disabled: busy || recording, onClick: () => fileRef.current && fileRef.current.click() }, busy ? t('uploading') : (p.url ? t('replace') : t('upload'))),
+          h('button', { type: 'button', className: 'dic-ghost', disabled: busy || recording, onClick: () => { if (fileRef.current) { keep(); fileRef.current.click(); } } }, busy ? t('uploading') : (p.url ? t('replace') : t('upload'))),
           spec.record ? h('button', { type: 'button', className: 'dic-ghost' + (recording ? ' dic-rec' : ''), disabled: busy, onClick: toggleRecord }, recording ? t('stopRecord') : t('record')) : null,
           p.name ? h('span', { className: 'dic-meta', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 120 } }, p.name) : null),
         error ? h('div', { className: 'dic-err' }, error) : null);
@@ -4164,7 +4176,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const onlyFetched = ({ ids, links }) => { const { undo, redo } = engine.history.can(); return !links && !ran && !undo && !redo && ids.every((x) => awaited.has(x)); };
         const ownWork = () => { const made = changesIn(base, store.get(), true); return made.any && !onlyFetched(made); };
         /** Whether something would be lost if this window let go of the canvas as it has it. */
-        const busyHere = () => engine.isRunning() || engine.holds() || ownWork();
+        const busyHere = () => engine.isRunning() || engine.holds() || unanswered.length > 0 || ownWork();
         const later = (ms) => { clearTimeout(timer); timer = setTimeout(flush, ms); };
         const meet = (code) => {
           const clash = code === 'gone' ? 'gone' : 'changed';
@@ -4190,7 +4202,6 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           // After a save without an answer nobody knows what the Host has, even when everything is as it was before.
           const sure = !unanswered.length;
           if (now === base && sure) return true;
-          const made = changesIn(base, now);
           const { clash } = state.get();
           if (sure && !changesIn(base, now, true).any && !engine.isRunning()) {
             // Only looked at, or something brought to the front. That makes no new version, so it gets in nobody's way.
@@ -4206,12 +4217,14 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
             return true;
           }
           if (clash && !leaving) return false;
-          if (made.any && onlyFetched(made) && !leaving && !fetched) { clearTimeout(timer); timer = setTimeout(() => flush({ fetched: true }), FETCHED.wait); return false; }
+          const own = changesIn(base, now, true);
+          if (own.any && onlyFetched(own) && !leaving && !fetched) { clearTimeout(timer); timer = setTimeout(() => flush({ fetched: true }), FETCHED.wait); return false; }
           const mark = uid();
           const body = { doc: now, base: rev, mark, after: unanswered.length ? unanswered : undefined };
           // Nobody can be asked any more when the page closes, so the Host keeps this version beside the other one.
-          if (leaving && ownWork()) body.copyAs = `${nameOfBoard(at)} ${t('unsavedCopy')}`;
-          unanswered = [...unanswered, mark].slice(-20);
+          if (leaving && (ownWork() || !sure)) body.copyAs = `${nameOfBoard(at)} ${t('unsavedCopy')}`;
+          const open = unanswered;
+          unanswered = [...open, mark].slice(-20);
           try {
             const j = await boardApi(`/boards/${at}`, body, { leaving });
             if (j.copied) { unanswered = []; setMeta(j.copied); return true; }
@@ -4221,7 +4234,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
             return true;
           } catch (e) {
             if (!loaded) return false;
-            if (e.code === 'changed' || e.code === 'gone') { unanswered = []; await differs(e.code); return false; }
+            if (e.code === 'changed' || e.code === 'gone') { unanswered = e.code === 'gone' ? [] : open; await differs(e.code); return false; } // a refusal is an answer, for this save
             failed = true;
             toastStore.set({ msg: tf(t, 'saveFailed', { msg: e.message }) });
             later(5000);
@@ -4249,7 +4262,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const inst = {
           key: `i${serial += 1}`, state, store, toastStore, engine, flush,
           /** Whether something here would be lost if the window closed now. */
-          unsaved: () => loaded && (state.get().clash ? ownWork() : failed && (ownWork() || unanswered.length > 0)),
+          unsaved: () => loaded && (failed || !!state.get().clash) && (ownWork() || unanswered.length > 0),
           busyHere: () => loaded && busyHere(),
           /** After this window was away: take over what has been changed elsewhere, if nothing has been changed here. */
           check() {
@@ -4360,7 +4373,10 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           return create(withoutRuns(copy), `${from ? from.name : t('boardName')} ${t('copySuffix')}`);
         },
         async remove(id) {
+          if (instances.has(id)) await instances.get(id).flush();
           const inst = instances.get(id);
+          // What could not be saved would be missing when the canvas is restored.
+          if (inst && inst.unsaved() && !inst.state.get().clash) throw new Error(tf(t, 'saveFailed', { msg: t('saveUnclear') }));
           instances.delete(id); // before the tab closes, so closing does not save it
           close(id);
           if (inst) {
@@ -4405,6 +4421,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         /** Bring a deleted canvas back and open it. */
         async restore(file, name) {
           const { meta } = await boardApi('/trash/restore', { file, name });
+          setMeta(meta); // what is kept beside it is called after it
           // As this window knew it before another one deleted it. What it has of its own goes on as a canvas beside the restored one.
           if (instances.has(meta.id) && instances.get(meta.id).busyHere()) await this.keepMine(meta.id);
           const old = instances.get(meta.id);
@@ -4452,9 +4469,9 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         media,
         async loadMedia() {
           try {
-            const { items, dir, unlinked } = await boardApi('/media');
+            const { items, dir, doubtful } = await boardApi('/media');
             const held = heldMedia();
-            media.set({ status: 'ready', dir, unlinked, items: items.map((x) => (x.state === 'unused' && held(x.name) ? { ...x, state: 'open' } : x)) });
+            media.set({ status: 'ready', dir, doubtful, items: items.map((x) => (x.state === 'unused' && held(x.name) ? { ...x, state: 'open' } : x)) });
           } catch (e) { media.set((m) => ({ ...m, status: 'error', error: String(worded(e).message || e) })); }
         },
         /** Resolves to what there is to say about it. */
@@ -4578,10 +4595,10 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
             h('div', { className: 'dic-lib-main' },
               h('div', { className: 'dic-media-where', title: where(x) }, where(x)),
               h('div', { className: 'dic-meta' }, `${sizeText(x.size)} · ${relTime(x.at, t)}`)),
-            x.state === 'unused' ? h('div', { className: 'dic-lib-actions' }, iconBtn(t('mediaOne'), media.unlinked ? () => setAsking([x]) : clean([x]), ICONS.trash(13), { disabled: busy })) : null)),
+            x.state === 'unused' ? h('div', { className: 'dic-lib-actions' }, iconBtn(t('mediaOne'), media.doubtful ? () => setAsking([x]) : clean([x]), ICONS.trash(13), { disabled: busy })) : null)),
           list.length > MEDIA_ROWS ? h('div', { className: 'dic-out-empty' }, tf(t, 'mediaMore', { n: list.length - MEDIA_ROWS })) : null),
         !unused.length ? null : h('div', { className: 'dic-row dic-media-clean' }, asking
-          ? [h('span', { key: 'a', role: 'alert', style: { flex: '1 1 100%' } }, media.unlinked ? h('div', { className: 'dic-media-warn' }, tf(t, 'mediaUnlinked', { dir: boards.library.get().dir })) : null, tf(t, 'mediaCleanAsk', { n: going.length, size: sizeText(sumOf(going)) })),
+          ? [h('span', { key: 'a', role: 'alert', style: { flex: '1 1 100%' } }, media.doubtful ? h('div', { className: 'dic-media-warn' }, tf(t, 'mediaDoubtful', { dir: boards.library.get().dir })) : null, tf(t, 'mediaCleanAsk', { n: going.length, size: sizeText(sumOf(going)) })),
             h('button', { key: 'b', type: 'button', className: 'dic-ghost dic-danger-text', disabled: busy, onClick: clean(going) }, t('mediaCleanGo')),
             h('button', { key: 'c', type: 'button', className: 'dic-ghost', autoFocus: true, disabled: busy, onClick: () => setAsking(false) }, t('cancel'))]
           : h('button', { type: 'button', className: 'dic-ghost', onClick: () => setAsking(true) }, tf(t, 'mediaClean', { n: unused.length, size: sizeText(sumOf(unused)) }))));
@@ -4639,7 +4656,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
             h('div', { className: 'dic-lib-main' },
               h('div', { className: 'dic-lib-name' }, b.name || b.hint || t('unnamedBoard')),
               h('div', { className: 'dic-meta' }, `${tf(t, 'deletedAt', { when: relTime(b.deletedAt, t) })} · ${tf(t, 'nodeCount', { n: b.nodes || 0 })}`)),
-            h('button', { type: 'button', className: 'dic-ghost', onClick: guard(async () => { await boards.restore(b.file, b.name || t('unnamedBoard')); onClose(); }) }, t('restore'))))) : null) : null,
+            h('button', { type: 'button', className: 'dic-ghost', onClick: guard(async () => { await boards.restore(b.file, b.name); onClose(); }) }, t('restore'))))) : null) : null,
         lib.dir ? h('div', { className: 'dic-lib-foot', title: lib.dir }, tf(t, 'savedIn', { dir: lib.dir })) : null);
     }
 

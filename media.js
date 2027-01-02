@@ -78,10 +78,15 @@ export function createMedia({ mediaDir, mediaUrl, newName, sniffExt, MIME, board
       state: item.boards.length ? 'used' : item.deleted ? 'deleted' : Date.now() - item.at < FRESH ? 'fresh' : 'unused',
     })).sort((a, b) => b.at - a.at)
   }
-  /** `unlinked` when not one file is used by any canvas: more likely than not these are the canvases of another folder. */
+  /**
+   * `doubtful` when these may be the media of canvases in another folder: no canvas here uses any of them, or some
+   * that nothing uses are older than every canvas here.
+   */
   const list = async () => {
     const items = await survey()
-    return { dir: mediaDir, unlinked: items.length > 0 && !items.some((item) => item.boards.length || item.deleted), items: items.map(({ files, ...item }) => ({ ...item, url: mediaUrl(item.name) })) }
+    const since = Math.min(...[...await boards.list(), ...await boards.listTrash()].map((b) => b.createdAt))
+    const doubtful = items.length > 0 && (!items.some((item) => item.boards.length || item.deleted) || items.some((item) => item.state === 'unused' && item.at < since))
+    return { dir: mediaDir, doubtful, items: items.map(({ files, ...item }) => ({ ...item, url: mediaUrl(item.name) })) }
   }
 
   async function discard(files) {

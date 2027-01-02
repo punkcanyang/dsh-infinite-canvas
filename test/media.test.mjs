@@ -141,16 +141,19 @@ test('without the canvases nobody knows what is used', async () => {
   const d = await computer('d')
   assert.deepEqual((await d.get('/media')).items, [])
   d.put('one.png', PNG(1)); d.put('two.png', PNG(2))
-  await d.post('/boards/b1', { doc: doc(image('i', 'one.png')) })
-  assert.equal((await d.get('/media')).unlinked, false)
+  fs.writeFileSync(path.join(d.boardsDir, 'b1.json'), JSON.stringify({ createdAt: Date.now() - 9 * 36e5, ...doc(image('i', 'one.png')) }))
+  assert.equal((await d.get('/media')).doubtful, false)
   // Its disk is not connected.
   fs.renameSync(d.boardsDir, `${d.boardsDir}-away`)
   const r = await d.post('/media/clean', { names: ['one.png', 'two.png'] })
   assert.deepEqual([r.status, r.code, (await d.get('/media')).code], [409, 'no-boards-folder', 'no-boards-folder'])
   // A page that finds nothing begins a canvas of its own, and the folder is there again, without the others.
   await d.post('/boards/new', { doc: doc({ id: 'n', type: 'note', text: 'hi' }) })
-  assert.equal((await d.get('/media')).unlinked, true)
+  assert.equal((await d.get('/media')).doubtful, true)
   assert.deepEqual(d.files(), ['one.png', 'two.png'])
+  // One picture of its own does not make it the right folder.
+  d.put('new.png', PNG(3), 0); await d.post('/boards/new2', { doc: doc(image('i', 'new.png')) })
+  assert.equal((await d.get('/media')).doubtful, true)
   // A canvas by any name counts.
   fs.writeFileSync(path.join(d.boardsDir, 'story.meta.json'), JSON.stringify(doc(image('i', 'two.png'))))
   assert.equal((await d.get('/media')).items.find((x) => x.name === 'two.png').state, 'used')
@@ -194,4 +197,18 @@ test('small oddities of packs do not stop them', async () => {
   const marked = await g.post('/unpack', await pack([{ name: 'canvas.json', text: `\uFEFF${canvas(d, 'm').text}` }]))
   assert.deepEqual([marked.status, marked.name], [200, 'm'])
   assert.ok((await g.post('/boards/long', { name: `${'x'.repeat(79)}😀`, doc: d })).meta.name.isWellFormed())
+})
+
+test('a canvas that is out of reach keeps everything where it is, until it is deleted', async () => {
+  const k = await computer('k')
+  await k.post('/boards/x', { doc: doc(image('i', 'x.png')) }); k.put('x.png', PNG(1)); k.put('far.png', PNG(2))
+  const far = path.join(root, 'far.json'); fs.writeFileSync(far, JSON.stringify(doc(image('i', 'far.png')))); fs.symlinkSync(far, path.join(k.boardsDir, 'far.json'))
+  const state = async () => ((await k.get('/media')).items || []).map((x) => x.state).join()
+  assert.equal(await state(), 'used,used')
+  fs.renameSync(far, `${far}.away`)
+  assert.ok((await k.post('/media/clean', { names: ['far.png'] })).status >= 400)
+  assert.ok(k.files().includes('far.png'))
+  await k.post('/boards/far/delete', {})
+  assert.deepEqual((await k.get('/media')).items.map((x) => x.state).sort(), ['unused', 'used'])
+  assert.ok(fs.existsSync(`${far}.away`))
 })

@@ -262,7 +262,7 @@ test('boards: saves stay in order, and a deleted board is not saved again', asyn
     if (p === '/boards') return json({ dir: '/x', boards: [{ id: 'b1', name: 'B', updatedAt: 1 }] })
     if (p === '/boards/b1' && !body) return json({ meta: {}, doc: { version: 2, notes: [{ id: 'n', type: 'note', text: '0', x: 0, y: 0, w: 1, h: 1 }], edges: [], view: { x: 0, y: 0, scale: 1 } } })
     if (p === '/boards/b1') { if (slow) { slow = false; await tick(60) } saved.push(body.doc.notes[0].text) }
-    return json({ meta: { id: 'b1' }, ok: true })
+    return json({ meta: { id: 'b1' }, rev: 'r', ok: true })
   }, calls)
   const boards = T.createBoards((k) => k, T.createStore(() => ({ status: 'idle' })))
   await boards.start()

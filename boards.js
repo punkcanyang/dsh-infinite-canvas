@@ -36,7 +36,7 @@ export const validId = (id) => typeof id === 'string' && /^(?!(?:index|reveal)$)
 /** Ids made up by this plugin (the page's end with the time they were made at). They say nothing to a person, unlike the name of a file someone put in the folder. */
 function madeUp(stem) {
   if (/^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|file-[0-9a-f]{20})$/.test(stem)) return true
-  const made = /^[a-z0-9]{1,7}([a-z0-9]{8})$/.test(stem) ? parseInt(stem.slice(-8), 36) : 0
+  const made = /^(?=[a-z]*\d)[a-z0-9]{9,15}$/.test(stem) ? parseInt(stem.slice(-8), 36) : 0
   return made > 1.7e12 && made < Date.now() + 864e5
 }
 const stemOf = (file) => file.replace(/\.json$/i, '')
@@ -248,6 +248,8 @@ export function createBoards({ boardsDir }) {
         if (error.code !== 'ENOENT') throw error
       }
     }
+    // A link to something that is out of reach: there is nothing to keep but the link, and it would stay for good.
+    if (!found && await fsp.lstat(at(file)).then((s) => s.isSymbolicLink(), () => false)) await fsp.unlink(at(file))
     await remember(file, null)
     return answer(200, { ok: true })
   })
@@ -257,9 +259,9 @@ export function createBoards({ boardsDir }) {
     const found = await Promise.all(names.map(async (file) => {
       const m = TRASHED.exec(file)
       if (!m) return null
-      const entry = { file, deletedAt: Number(m[2]) }
+      const entry = { file, deletedAt: Number(m[2]), createdAt: Number(m[2]) }
       const kept = await fsp.readFile(metaFile(file), 'utf8').then(JSON.parse).catch(() => null)
-      if (kept && cleanName(kept.name)) return { ...entry, name: cleanName(kept.name), nodes: Number(kept.nodes) || 0 }
+      if (kept && cleanName(kept.name)) return { ...entry, createdAt: Number(kept.createdAt) || entry.createdAt, name: cleanName(kept.name), nodes: Number(kept.nodes) || 0 }
       try { // deleted by an earlier version, which did not keep the name: tell it by its first note
         const { doc, name } = opened(parsed(await fsp.readFile(join(trashDir, file), 'utf8')))
         return { ...entry, name, hint: hintOf(doc), nodes: sizesOf(doc).nodes }
@@ -299,7 +301,12 @@ export function createBoards({ boardsDir }) {
       })
       for (const file of names) {
         if (deleted ? !/\.json$/i.test(file) || /\.meta\.json$/.test(file) : !isCanvasFile(file)) continue
-        const text = await fsp.readFile(join(dir, file), 'utf8').catch((error) => { if (error.code === 'ENOENT' || error.code === 'EISDIR') return null; throw error })
+        const text = await fsp.readFile(join(dir, file), 'utf8').catch(async (error) => {
+          if (error.code === 'EISDIR') return null
+          // Gone in the meantime. A link that is still there leads to a canvas that is out of reach just now.
+          if (error.code === 'ENOENT' && !await fsp.lstat(join(dir, file)).catch(() => null)) return null
+          throw error
+        })
         if (text !== null) all.push({ file, id: deleted ? null : idOf(file), deleted, text })
       }
     }
