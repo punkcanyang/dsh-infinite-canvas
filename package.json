@@ -1,8 +1,8 @@
 {
   "name": "@local/infinite-canvas",
-  "version": "2.8.0",
+  "version": "2.9.0",
   "private": true,
-  "description": "A node-based workflow canvas: typed ports, branching, and modules for text, image, video, video and image review, speech, transcription, embeddings, rerank, and decisions.",
+  "description": "A node-based workflow canvas: typed ports, branching, and modules for text, image, video, video and image review, speech, transcription, embeddings, rerank, decisions, and cutting the result into a film.",
   "license": "MIT",
   "homepage": "https://github.com/punkcanyang/dsh-infinite-canvas#readme",
   "repository": {

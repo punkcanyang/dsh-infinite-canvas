@@ -4,7 +4,7 @@
 
 <p align="center"><a href="README.md">简体中文</a> · English</p>
 
-Infinite Canvas is a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh). Put nodes on a canvas, connect them, press Run workflow once, and text, image, video and speech models hand work to each other in order. Finished videos are sampled, listened to and scored line by line. If one falls short, it can be made again with the reviewer's notes.
+Infinite Canvas is a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh). Put nodes on a canvas, connect them, press Run workflow once, and text, image, video and speech models hand work to each other in order. Finished videos are sampled, listened to and scored line by line. If one falls short, it can be made again with the reviewer's notes. The clips you keep can then be cut into a film with narration, music and subtitles, on the same canvas.
 
 ## One canvas, one finished short
 
@@ -31,6 +31,16 @@ You can also require a length, an aspect ratio or a minimum mean volume. `ffmpeg
 
 Image review works from the same kind of criteria. It takes up to 12 pictures at once and passes on the best. Linked to a single image generation node, it can have the picture redone as well.
 
+## The last step happens here too
+
+<img src="assets/readme/film-en.jpg" width="100%" alt="The film node: two clips that can be dragged into order with transition, shape and narration settings above; the finished film at -14 LUFS and its SRT subtitles, ready to download, below">
+
+The Film node takes several videos, narration, music and subtitle text, and cuts them together with `ffmpeg` on your own computer. No model is called, so it costs nothing. Drag the clips into order inside the node, and choose between cuts and dissolves. Music drops while somebody is speaking, and the finished film comes out at -14 LUFS. If the narration is longer than the pictures, the last frame is held; you can have the voice sped up or the rest cut off instead.
+
+Subtitles come as a separate SRT file. Text is broken at punctuation and given time by its length, with changes moved to pauses in the narration where possible. These times are estimates, not a word-by-word alignment. Text that already is in SRT format keeps its own times.
+
+To make one shot continue another, take the last frame with Grab frame and link it to the next video's First frame. Footage you already have goes into a Video asset node, ready to be reviewed or cut in.
+
 ## The road not taken costs nothing
 
 <img src="assets/readme/decision-en.jpg" width="100%" alt="A decision node picks one branch and the image node above produces a picture; the image node on the other branch is greyed out and marked Skipped">
@@ -56,7 +66,7 @@ If the inputs are fine but you don't like the result, press Get another result i
 
 ## Install
 
-You need dsh 0.4 or later and an OpenAI-compatible model gateway. Video review also needs `ffmpeg` and `ffprobe`. Image review needs `ffprobe` only when you require an aspect ratio.
+You need dsh 0.4 or later and an OpenAI-compatible model gateway. Video review, Film and Grab frame also need `ffmpeg` and `ffprobe`. Image review needs `ffprobe` only when you require an aspect ratio.
 
 ```bash
 dsh plugin --profile web add github:punkcanyang/dsh-infinite-canvas
@@ -92,6 +102,7 @@ By default the plugin talks to a local Magpie gateway at `http://127.0.0.1:3425`
 | `limits.text` | `4` | Text requests running at once |
 | `limits.image` | `2` | Image requests running at once |
 | `limits.video` | `1` | Videos generating at once |
+| `limits.render` | `1` | Films being cut at once |
 | `mediaDir` / `boardsDir` / `jobsDir` | Folders of the same name in `~/.dsh/infinite-canvas/` | Where media, canvases and video jobs are stored |
 | `ffmpeg` / `ffprobe` | Found on `PATH` | Paths to the executables |
 
@@ -113,17 +124,18 @@ Each limit can go up to 16.
 | Embedding | `POST /v1/embeddings` |
 | Rerank | `POST /v1/rerank` |
 
-If your gateway lacks an endpoint, only the nodes that use it stop working.
+Film and Grab frame run on your computer and don't use the gateway. If your gateway lacks an endpoint, only the nodes that use it stop working.
 
 </details>
 
-## 15 kinds of node
+## 18 kinds of node
 
 | Group | Nodes | What they do |
 | --- | --- | --- |
-| Input | Note, image asset, audio asset | Write text, upload pictures, upload or record sound |
+| Input | Note, image asset, audio asset, video asset | Write text, upload pictures and videos, upload or record sound |
 | Generate | Text, image, video, speech | Text can read images, images can use references, video can start from a given first frame |
 | Understand | Transcription, embedding, rerank, video review, image review | Turn speech into text, compare meaning, sort by relevance, score videos and pictures |
+| Edit | Film, grab frame | Cut videos, narration, music and subtitles together, take a single frame |
 | Logic | Decision, condition, template | Let a model choose a branch, follow a rule, join several texts |
 
 Ports are coloured by type, and two ports that don't match won't connect. Write `{{input}}` in an instruction to insert what comes from upstream.
@@ -159,13 +171,16 @@ A canvas file contains your prompts and results, so look through it before you s
 ## Current limits
 
 - The built-in free voice is macOS `say`. On other systems, pick a speech model from your gateway.
+- Subtitles are not burned into the picture. Load the SRT file in your player or editor.
+- A film can have up to 40 clips. Uploaded videos can be MP4, MOV or WebM, up to 4 GB each.
+- HDR footage is converted to standard colour and comes out slightly darker than the original.
 - Don't edit one canvas in two windows at once. The later save overwrites the earlier one.
 - If the gateway times out while a video is being requested, there is no way to tell whether it accepted the job. The node says so; check the gateway before running again.
 - Review scores come from a model. Watch anything you plan to publish yourself.
 
 ## Development
 
-There are no dependencies and no build step: `index.js` is the server half and `client.js` is the interface. The tests use a fake gateway and cost nothing.
+There are no dependencies and no build step: `index.js` is the server half, `film.js` does the cutting and `client.js` is the interface. The tests use a fake gateway and cost nothing. The ones for films run `ffmpeg` for real and are skipped without it.
 
 ```bash
 npm test
