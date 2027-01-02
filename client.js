@@ -289,7 +289,7 @@ window.__ModuleLoader__.load({
         composing: '合成中 {p}%', clipsN: '{n} 段', secondsN: '{n} 秒', filmQuiet: '声音太轻，没有放大，以免放大噪声', filmHeld: '旁白比画面长，最后一帧多停 {n} 秒', filmTempo: '旁白加快到 {n} 倍', filmCut: '旁白多出的 {n} 秒已切掉',
         downloadFilm: '下载影片', downloadSrt: '下载字幕',
         'err.no-ffmpeg': '找不到 ffmpeg。剪辑在本机进行，请先安装 ffmpeg', 'err.file-gone': '用到的文件已经不在这台电脑上。请重新运行生成它的节点，或重新上传', 'err.no-picture': '有一个文件里没有画面', 'err.no-sound': '有一段旁白或配乐里没有声音',
-        'err.too-late': '这支视频只有 {seconds} 秒', 'err.too-large': '文件太大，上限 4 GB', 'err.unsupported': '不支持这种文件', filmLost: '合成中断，请再运行一次',
+        'err.too-late': '这支视频只有 {seconds} 秒', 'err.too-large': '文件太大，上限 4 GB', 'err.unsupported': '不支持这种文件', 'err.unreadable': '文件损坏或不完整，可能没有下载完', filmLost: '合成中断，请再运行一次',
         'port.pass': '通过', 'port.fail': '不通过', 'port.report': '审核报告', 'port.brief': '原始需求',
         'param.frames': '抽帧数量', 'param.passScore': '通过分数（0–100）', 'param.criteria': '评分标准（每行一条，| 权重，! 开头为必过项）',
         'param.audioCheck': '检查声音（自动转写语音）', 'param.audioModel': '转写模型', 'port.transcript': '逐字稿',
@@ -387,7 +387,7 @@ window.__ModuleLoader__.load({
         composing: 'Cutting {p}%', clipsN: 'clips: {n}', secondsN: '{n} s', filmQuiet: 'The sound is very quiet and was left as it is, so as not to amplify noise', filmHeld: 'The narration is longer, so the last frame is held for {n} s', filmTempo: 'Narration sped up {n} times', filmCut: '{n} s of narration were cut off',
         downloadFilm: 'Download film', downloadSrt: 'Download subtitles',
         'err.no-ffmpeg': 'ffmpeg was not found. Films are cut on this computer, so please install ffmpeg first', 'err.file-gone': 'A file used here is no longer on this computer. Run the node that made it again, or upload it once more', 'err.no-picture': 'One of the files has no picture', 'err.no-sound': 'One of the narrations or the music has no sound',
-        'err.too-late': 'This video is only {seconds} s long', 'err.too-large': 'The file is too large. The limit is 4 GB', 'err.unsupported': 'This kind of file is not supported', filmLost: 'The film was not finished. Please run it again',
+        'err.too-late': 'This video is only {seconds} s long', 'err.too-large': 'The file is too large. The limit is 4 GB', 'err.unsupported': 'This kind of file is not supported', 'err.unreadable': 'The file is damaged or incomplete. It may not have been downloaded fully', filmLost: 'The film was not finished. Please run it again',
         'port.pass': 'Pass', 'port.fail': 'Fail', 'port.report': 'Report', 'port.brief': 'Brief',
         'param.frames': 'Frames to sample', 'param.passScore': 'Pass score (0–100)', 'param.criteria': 'Criteria (one per line, | weight, leading ! = must pass)',
         'param.audioCheck': 'Check sound (auto-transcribe speech)', 'param.audioModel': 'Transcription model', 'port.transcript': 'Transcript',
@@ -961,7 +961,9 @@ window.__ModuleLoader__.load({
         store.set({ ...d, notes, edges });
         const here = new Set(notes.map((n) => n.id));
         const ids = [...new Set([...step.fields.keys(), ...back])].filter((id) => here.has(id));
-        const near = (step.edges || [[], []]).flat().filter((e) => step.edges[0].includes(e) !== step.edges[1].includes(e)).flatMap((e) => [e.from, e.to]).filter((id) => here.has(id));
+        const [was, is] = step.edges || [[], []];
+        const changed = [...was, ...is].filter((e) => was.includes(e) !== is.includes(e)).flatMap((e) => [e.from, e.to]);
+        const near = (changed.length ? changed : was.filter((e, i) => is[i] !== e).map((e) => e.to)).filter((id) => here.has(id)); // the same links in another order: the node they lead to
         return { ids, back, near }; // near: only the links of these changed
       }
 
@@ -2845,7 +2847,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       return h('div', { className: 'dic-field' },
         h('span', { className: 'dic-label' }, t('sort.' + port.id)),
         h('ol', { className: 'dic-order', ref: listRef }, links.map(({ e, up, value }, i) => {
-          const name = (up.params || {}).name || (value && value.type === 'text' ? value.text.trim().split('\n')[0] : '') || (typeOf(up) === 'note' ? '' : String((up.params || {}).prompt || (up.params || {}).text || '').trim().split('\n')[0]) || t('mod.' + typeOf(up));
+          const name = (up.params || {}).name || (value && value.type === 'text' ? toText(value).trim().split('\n')[0] : '') || (typeOf(up) === 'note' ? '' : String((up.params || {}).prompt || (up.params || {}).text || '').trim().split('\n')[0]) || t('mod.' + typeOf(up));
           return h('li', { key: e.id, className: held && held.id === e.id ? 'dic-held' : undefined },
             h('span', { className: 'dic-grip', title: t('dragToSort'), onPointerDown: (ev) => grab(ev, e.id) }, ICONS.grip(13)),
             h('span', { className: 'dic-order-n' }, i + 1),
@@ -3263,6 +3265,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const ids = had && (adding || !on(INTERACTIVE)) ? selected : adding ? [...selected, node.id] : [node.id];
         select(ids);
         if ((node.z || 1) < topZ()) engine.update(node.id, { z: topZ() + 1 });
+        if (on('.dic-grip')) focusRoot(); // like any other drag, so that undo takes back the move and not what was typed before
         if (!adding && on(INTERACTIVE)) return;
         focusRoot();
         // Which nodes stay selected when this turns out to be a click: with Shift the node is taken out again, without it only the node is left.

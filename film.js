@@ -25,6 +25,7 @@ const VOICE = -16 // LUFS of the narration in the mix, before the whole is broug
 const MUSIC = -20
 /** Quieter than this there is hardly more than noise, which would only be made louder. */
 const TOO_QUIET = -40
+const MAX_GAIN = 45 // dB, for sounds that are little more than single clicks
 const MAX_TEMPO = 1.5
 const VOICE_GAP = 0.35
 const VOICE_TAIL = 0.4
@@ -135,7 +136,9 @@ export function subtitlesFor(texts, voices, seconds) {
     const gaps = mine.slice(1).map((v, i) => ({ start: mine[i].to, end: v.from }))
     return spread(rows, mine[0].from, mine[mine.length - 1].to, [...mine.flatMap((v) => v.pauses), ...gaps])
   })
-  return cues.map((c) => ({ ...c, start: Math.max(0, c.start), end: Math.min(seconds, c.end) })).filter((c) => c.end - c.start > 0.05).sort((a, b) => a.start - b.start)
+  // A line of which the end of the film leaves only a flash is left out: it is not said any more.
+  const shown = (c) => Math.min(seconds, c.end) - Math.max(0, c.start)
+  return cues.filter((c) => shown(c) > (c.end > seconds + 0.01 ? 0.3 : 0.05)).map((c) => ({ ...c, start: Math.max(0, c.start), end: Math.min(seconds, c.end) })).sort((a, b) => a.start - b.start)
 }
 
 // ------------------------------------------------------------ the plan
@@ -170,6 +173,7 @@ export function fitVoices(lengths, seconds, longVoice) {
   return { tempo, starts, hold: rest > 0.05 && longVoice !== 'trim' ? rest + VOICE_TAIL : 0, cut: rest > 0.05 && longVoice === 'trim' ? rest : 0 }
 }
 
+const SQUARE = 'scale=trunc(iw*sar/2)*2:ih'
 const db = (n) => `${round(n, 2)}dB`
 const percent = (n) => round(n / 100, 4)
 
@@ -180,11 +184,15 @@ export function pictureGraph(clips, plan, { fit, hold }) {
     const size = fit === 'crop'
       ? [`scale=${w}:${h}:force_original_aspect_ratio=increase`, `crop=${w}:${h}`]
       : [`scale=${w}:${h}:force_original_aspect_ratio=decrease`, `pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:black`]
+    // A picture that fits the film but for a rounding of the sides fills it: no line of black, none cut off.
+    const fitted = Math.min(w / c.width, h / c.height)
+    const fills = w - c.width * fitted <= 2 && h - c.height * fitted <= 2
+    if (fills) size.splice(0, 2, `scale=${w}:${h}`)
     // Square pixels first; then a declared colour matrix, because untagged clips of different sizes are read differently.
     const matrix = c.matrix || (Math.min(c.width, c.height) >= 720 ? 'bt709' : 'bt601')
     size[0] += `:in_color_matrix=${matrix}:out_color_matrix=bt709:out_range=tv${c.hdr ? ':out_transfer=bt709:out_primaries=bt709:intent=perceptual' : ''}`
     const frames = plan.frames[i] + (i === clips.length - 1 ? hold : 0)
-    return `[${i}:${c.video}]setpts=PTS-STARTPTS,${c.squeezed ? `scale=iw*sar:ih,` : ''}${size.join(',')},setsar=1,format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709,fps=${rate},tpad=stop=-1:stop_mode=clone,trim=end_frame=${frames},settb=AVTB,setpts=PTS-STARTPTS[c${i}]`
+    return `[${i}:${c.video}]setpts=PTS-STARTPTS,${c.squeezed && !fills ? `${SQUARE},` : ''}${size.join(',')},setsar=1,format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709,fps=${rate},tpad=stop=-1:stop_mode=clone,trim=end_frame=${frames},settb=AVTB,setpts=PTS-STARTPTS[c${i}]`
   })
   if (clips.length === 1) return [...parts, '[c0]null[film]'].join(';')
   if (plan.fades.every((n) => !n)) return [...parts, `${clips.map((_, i) => `[c${i}]`).join('')}concat=n=${clips.length}:v=1:a=0[film]`].join(';')
@@ -207,7 +215,7 @@ export function soundGraph({ clips, voices, music, samples, tempo }) {
   const whole = `apad,atrim=end_sample=${samples},asetpts=PTS-STARTPTS`
   const bed = clips.map((c, i) => {
     const edge = (n) => Math.max(n, Math.min(240, Math.floor(c.length / 4))) // a cut gets 5 ms, so that it does not click
-    parts.push(`[${c.input}]${even},volume=${c.volume},apad,atrim=end_sample=${c.length},asetpts=PTS-STARTPTS,afade=t=in:ss=0:ns=${edge(c.fadeIn)}:curve=qsin,afade=t=out:ss=${c.length - edge(c.fadeOut)}:ns=${edge(c.fadeOut)}:curve=qsin,adelay=delays=${c.start}S:all=1[s${i}]`)
+    parts.push(`[${c.input}]${even}${c.lead ? `,atrim=start_sample=${c.lead},asetpts=PTS-STARTPTS` : ''},volume=${c.volume},apad,atrim=end_sample=${c.length},asetpts=PTS-STARTPTS,afade=t=in:ss=0:ns=${edge(c.fadeIn)}:curve=qsin,afade=t=out:ss=${c.length - edge(c.fadeOut)}:ns=${edge(c.fadeOut)}:curve=qsin,adelay=delays=${c.start}S:all=1[s${i}]`)
     return `s${i}`
   })
   if (music) {
@@ -266,7 +274,10 @@ export function createFilms({ ffmpeg, ffprobe, mediaDir, mediaPath, mediaUrl }) 
 
   /** What is in a file. `video` and `audio` are stream numbers; cover pictures inside a video do not count. */
   async function probe(file, signal) {
-    const { stdout } = await exec(ffprobe, ['-v', 'error', '-protocol_whitelist', 'file', '-print_format', 'json', '-show_format', '-show_streams', file], { signal })
+    const { stdout } = await exec(ffprobe, ['-v', 'error', '-protocol_whitelist', 'file', '-print_format', 'json', '-show_format', '-show_streams', file], { signal }).catch((error) => {
+      if (error.code || (signal && signal.aborted)) throw error
+      throw fail('This file is damaged or incomplete', 422, 'unreadable')
+    })
     const j = JSON.parse(stdout)
     const streams = j.streams || []
     const v = streams.find((s) => s.codec_type === 'video' && !(s.disposition && s.disposition.attached_pic) && s.width > 0)
@@ -279,15 +290,20 @@ export function createFilms({ ffmpeg, ffprobe, mediaDir, mediaPath, mediaUrl }) 
     const turned = (v.side_data_list || []).some((d) => Math.abs(Number(d.rotation) || 0) % 180 === 90)
     const sar = fraction(v.sample_aspect_ratio) || 1
     const [w, h] = [Math.round(v.width * sar), v.height]
-    let seconds = number(v.duration) || clock(v.tags && (v.tags.DURATION || v.tags['DURATION-eng'])) || number(j.format && j.format.duration)
-    if (!seconds) { // recordings made in a browser do not say how long they are
-      let last = 0
-      await exec(ffmpeg, [...QUIET, ...input(file), '-map', `0:${v.index}`, '-c', 'copy', '-progress', 'pipe:1', '-f', 'null', '-'], { signal, onLine: (x) => { const m = /^out_time_us=(\d+)/.exec(x); if (m) last = Number(m[1]) / 1e6 } })
-      seconds = last
+    // Some files begin with sound only. Lengths that are really the time of the end include that, and so do the times a player shows.
+    const lead = Math.max(0, (Number(v.start_time) || 0) - (Number(j.format && j.format.start_time) || 0))
+    const end = clock(v.tags && (v.tags.DURATION || v.tags['DURATION-eng']))
+    let seconds = number(v.duration) || Math.max(0, end ? end - (Number(v.start_time) || 0) : number(j.format && j.format.duration) - lead)
+    let fps = fraction(v.avg_frame_rate)
+    if (!seconds || !fps) { // recordings made in a browser say neither how long they are nor how many pictures they have
+      let [last, count] = [0, 0]
+      await exec(ffmpeg, [...QUIET, ...input(file), '-map', `0:${v.index}`, '-c', 'copy', '-progress', 'pipe:1', '-f', 'null', '-'], { signal, onLine: (x) => { const m = /^(out_time_us|frame)=(\d+)/.exec(x); if (m && m[1] === 'frame') count = Number(m[2]); else if (m) last = Number(m[2]) / 1e6 } })
+      seconds = seconds || Math.max(0, last - lead)
+      fps = fps || (seconds && count / seconds) || fraction(v.r_frame_rate)
     }
     return {
-      ...found, seconds, width: turned ? h : w, height: turned ? w : h, squeezed: Math.abs(sar - 1) > 0.001,
-      fps: Math.min(60, fraction(v.avg_frame_rate) || fraction(v.r_frame_rate)), hdr: HDR.includes(v.color_transfer),
+      ...found, seconds, lead, width: turned ? h : w, height: turned ? w : h, squeezed: Math.abs(sar - 1) > 0.001,
+      fps: Math.min(60, fps), hdr: HDR.includes(v.color_transfer),
       matrix: { bt709: 'bt709', smpte170m: 'bt601', bt470bg: 'bt601', bt2020nc: 'bt2020', bt2020c: 'bt2020' }[v.color_space] || null,
     }
   }
@@ -298,39 +314,51 @@ export function createFilms({ ffmpeg, ffprobe, mediaDir, mediaPath, mediaUrl }) 
     return info
   }
 
-  /** Loudness in LUFS and true peak in dB; -70 stands for silence. */
+  /** Loudness in LUFS and true peak in dB; -70 stands for silence. `empty`: there is not a single sample. */
   async function loudness(args, filter, signal) {
-    const { stderr } = await exec(ffmpeg, ['-hide_banner', '-nostats', '-nostdin', ...args, '-af', `${filter ? `${filter},` : ''}ebur128=peak=true:framelog=quiet`, '-f', 'null', '-'], { signal })
+    const { stdout, stderr } = await exec(ffmpeg, ['-hide_banner', '-nostats', '-nostdin', '-progress', 'pipe:1', ...args, '-af', `${filter ? `${filter},` : ''}ebur128=peak=true:framelog=quiet`, '-f', 'null', '-'], { signal })
     const end = stderr.slice(stderr.lastIndexOf('Summary:'))
     const num = (re) => { const m = re.exec(end); return m && Number.isFinite(Number(m[1])) ? Number(m[1]) : -70 }
-    return { lufs: num(/I:\s+(-?[\d.]+) LUFS/), peak: num(/Peak:\s+(-?[\d.]+) dBFS/) }
+    return { lufs: num(/I:\s+(-?[\d.]+) LUFS/), peak: num(/Peak:\s+(-?[\d.]+) dBFS/), empty: !/^out_time_us=[1-9]/m.test(stdout) }
   }
 
   /** Bring a mix to the target. A limiter keeps the peaks down and takes some loudness with it, so the gain is measured and corrected. */
   async function master(file, signal) {
     const { lufs } = await loudness([...RAW, '-i', file], '', signal)
     if (lufs <= TOO_QUIET) return { filter: 'anull', lufs, quiet: true }
-    let gain = TARGET - lufs
-    let got = null
-    for (let pass = 0; pass < 4; pass += 1) {
+    let [gain, slope, before, got] = [TARGET - lufs, 1, { gain: 0, lufs }, null]
+    for (let pass = 0; pass < 8; pass += 1) {
       const filter = `volume=${db(gain)},aresample=${RATE * 4},alimiter=limit=${round(10 ** ((PEAK - 0.5) / 20), 4)}:attack=5:release=80:level=disabled,aresample=${RATE}`
       got = { filter, ...await loudness([...RAW, '-i', file], filter, signal), quiet: false }
       const off = TARGET - got.lufs
       if (Math.abs(off) < 0.3) break
-      gain += off
+      // Short, sharp sounds hardly get louder once the limiter holds them, so the step follows from what the last one did.
+      if (gain !== before.gain) slope = Math.min(1, Math.max(0.1, (got.lufs - before.lufs) / (gain - before.gain)))
+      before = { gain, lufs: got.lufs }
+      const next = Math.min(MAX_GAIN, gain + off / slope)
+      if (next === gain) break
+      gain = next
     }
     return got
   }
 
   /** The stretches without speech in a piece of narration. */
-  async function pausesIn(file, seconds, signal) {
-    const { stderr } = await exec(ffmpeg, ['-hide_banner', '-nostats', '-nostdin', ...RAW, '-i', file, '-af', 'silencedetect=noise=-38dB:d=0.12', '-f', 'null', '-'], { signal })
+  async function pausesIn(file, seconds, lufs, signal) {
+    // Compared with how loud this voice is, so that a quiet recording and some noise in the room do no harm.
+    const level = lufs > -70 ? lufs - 12 : -38
+    const { stderr } = await exec(ffmpeg, ['-hide_banner', '-nostats', '-nostdin', ...RAW, '-i', file, '-af', `silencedetect=noise=${db(level)}:d=0.12`, '-f', 'null', '-'], { signal })
     const pauses = []
     for (const m of stderr.matchAll(/silence_(start|end): (-?[\d.]+)/g)) {
       if (m[1] === 'start') pauses.push({ start: Math.max(0, Number(m[2])), end: seconds })
       else if (pauses.length) pauses[pauses.length - 1].end = Number(m[2])
     }
     return pauses
+  }
+
+  /** Write a small file so that it is either there as a whole or not at all. */
+  async function save(name, text) {
+    const part = join(mediaDir, `${name}.${randomUUID().slice(0, 8)}.part`)
+    try { await fsp.writeFile(part, text); await fsp.rename(part, join(mediaDir, name)) } finally { await fsp.rm(part, { force: true }).catch(() => {}) }
   }
 
   const filming = new Map() // name -> the film being cut, so that two nodes asking for the same one share it
@@ -357,7 +385,7 @@ export function createFilms({ ffmpeg, ffprobe, mediaDir, mediaPath, mediaUrl }) 
         if (!seconds) throw fail('One of the narrations has no sound', 422, 'no-sound')
         const { lufs } = await loudness([...RAW, '-i', raw], '', signal)
         // Silent, or too short to measure: nothing to go by, so it stays as loud as it is.
-        voices.push({ raw, seconds, gain: lufs > -70 ? Math.min(30, VOICE - lufs) : 0, pauses: request.subtitles.length ? await pausesIn(raw, seconds, signal) : [] })
+        voices.push({ raw, seconds, gain: lufs > -70 ? Math.min(30, VOICE - lufs) : 0, pauses: await pausesIn(raw, seconds, lufs, signal) })
       }
       const before = plan.total / plan.fps
       const fitted = fitVoices(voices.map((v) => v.seconds), before, request.longVoice)
@@ -373,7 +401,7 @@ export function createFilms({ ffmpeg, ffprobe, mediaDir, mediaPath, mediaUrl }) 
         clips.forEach((c, i) => {
           if (c.audio === null) return
           from.push(...input(files[i]))
-          sounds.push({ input: `${count}:${c.audio}`, volume: percent(request.clipVolume), start: at(plan.starts[i]), length: at(plan.frames[i]), fadeIn: i ? at(plan.fades[i - 1]) : 0, fadeOut: i < clips.length - 1 ? at(plan.fades[i]) : 0 })
+          sounds.push({ input: `${count}:${c.audio}`, volume: percent(request.clipVolume), lead: Math.round(c.lead * RATE), start: at(plan.starts[i]), length: at(plan.frames[i]), fadeIn: i ? at(plan.fades[i - 1]) : 0, fadeOut: i < clips.length - 1 ? at(plan.fades[i]) : 0 })
           count += 1
         })
       }
@@ -381,7 +409,8 @@ export function createFilms({ ffmpeg, ffprobe, mediaDir, mediaPath, mediaUrl }) 
       let music = null
       if (musicFile && request.musicVolume > 0) {
         if ((await probe(musicFile, signal)).audio === null) throw fail('The music has no sound', 422, 'no-sound')
-        const { lufs } = await loudness([...input(musicFile), '-map', '0:a:0'], '', signal)
+        const { lufs, empty } = await loudness([...input(musicFile), '-map', '0:a:0'], '', signal)
+        if (empty) throw fail('The music has no sound', 422, 'no-sound') // it would be repeated for ever
         from.push(...input(musicFile, '-stream_loop', '-1'))
         music = { input: `${count}:a:0`, gain: lufs > -70 ? Math.min(30, MUSIC - lufs) : 0, volume: percent(request.musicVolume) }
       }
@@ -406,25 +435,21 @@ export function createFilms({ ffmpeg, ffprobe, mediaDir, mediaPath, mediaUrl }) 
       ], { signal, onLine: (x) => { const m = /^out_time_us=(\d+)/.exec(x); if (m) onProgress(0.05 + 0.94 * Math.min(1, Number(m[1]) / 1e6 / seconds)) } })
 
       const stretches = voices.map((v, i) => {
-        const time = (t) => Math.min(seconds, fitted.starts[i] + t / fitted.tempo)
+        const time = (t) => fitted.starts[i] + t / fitted.tempo // also past the end: what is cut off is not squeezed in
         const first = v.pauses[0] && v.pauses[0].start < 0.05 ? v.pauses[0].end : 0
         const final = v.pauses[v.pauses.length - 1]
         const last = final && final.end > v.seconds - 0.05 && final.start > first ? final.start : v.seconds
+        if (last - first < 0.1) return { from: time(0), to: time(v.seconds), pauses: [] }
         return { from: time(first), to: time(last), pauses: v.pauses.filter((p) => p.start > first && p.end < last).map((p) => ({ start: time(p.start), end: time(p.end) })) }
       })
-      const cues = request.subtitles.length ? subtitlesFor(request.subtitles, stretches, seconds) : []
-      const srt = cues.length ? srtOf(cues) : ''
       const film = {
         url: mediaUrl(`${name}.mp4`), seconds: round(seconds), width: plan.width, height: plan.height, fps: round(plan.fps),
         lufs: sound ? round(sound.lufs, 1) : null, quiet: !!(sound && sound.quiet),
         held: round(hold / plan.fps), tempo: round(fitted.tempo), cut: round(fitted.cut),
-        srt, srtUrl: srt ? mediaUrl(`${name}.srt`) : null,
+        speech: stretches,
       }
       if (signal && signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
-      // The film comes last: a film that is there has its subtitles and its facts beside it.
-      const beside = async (ext, text) => { const tmp = join(dir, ext); await fsp.writeFile(tmp, text); await fsp.copyFile(tmp, join(mediaDir, `${name}.${ext}`)) }
-      if (srt) await beside('srt', srt)
-      await beside('json', JSON.stringify(film))
+      await save(`${name}.json`, JSON.stringify(film)) // the film comes last: one that is there has its facts beside it
       await fsp.rename(part, join(mediaDir, `${name}.mp4`))
       return film
     } finally {
@@ -436,17 +461,25 @@ export function createFilms({ ffmpeg, ffprobe, mediaDir, mediaPath, mediaUrl }) 
   async function ready(name) {
     try {
       const film = JSON.parse(await fsp.readFile(join(mediaDir, `${name}.json`), 'utf8'))
-      return await exists(join(mediaDir, `${name}.mp4`)) && (!film.srtUrl || await exists(join(mediaDir, `${name}.srt`))) ? film : null
+      return Array.isArray(film.speech) && await exists(join(mediaDir, `${name}.mp4`)) ? film : null
     } catch { return null }
   }
 
   /** Cut a film. `onProgress` gets numbers from 0 to 1. */
   async function compose(body, onProgress, signal) {
-    const request = filmRequest(body)
+    // The subtitles are a file of their own. The film does not depend on them and keeps its address when they change.
+    const { subtitles, ...request } = filmRequest(body)
     request.clips.concat(request.voices, request.music || []).forEach((url) => mediaPath(url))
     const name = nameFor('film', request)
-    const done = await ready(name)
-    if (done) return done
+    const { speech, ...film } = await ready(name) || await together(name, request, onProgress, signal)
+    const cues = subtitles.length ? subtitlesFor(subtitles, speech, film.seconds) : []
+    const srt = cues.length ? srtOf(cues) : ''
+    const file = `${name}-${createHash('sha256').update(srt).digest('hex').slice(0, 12)}.srt`
+    if (srt) await save(file, srt)
+    return { ...film, srt, srtUrl: srt ? mediaUrl(file) : null }
+  }
+
+  async function together(name, request, onProgress, signal) {
     // Everybody who asks for the same film waits for the same work, which ends early only when nobody waits any more.
     let job = filming.get(name)
     if (!job) {
@@ -463,7 +496,11 @@ export function createFilms({ ffmpeg, ffprobe, mediaDir, mediaPath, mediaUrl }) 
     try { return await Promise.race([job.film, left]) } finally {
       if (signal) signal.removeEventListener('abort', leave)
       job.heard.delete(tell)
-      if (!job.heard.size) { if (filming.get(name) === job) filming.delete(name); job.film.catch(() => {}); job.ac.abort() }
+      if (!job.heard.size) {
+        if (filming.get(name) === job) filming.delete(name)
+        job.ac.abort()
+        await job.film.catch(() => {}) // whoever stops a film can count on ffmpeg having ended and its files being gone
+      }
     }
   }
 
@@ -479,23 +516,39 @@ export function createFilms({ ffmpeg, ffprobe, mediaDir, mediaPath, mediaUrl }) 
     if (await exists(target)) return { url: mediaUrl(name) }
     const file = await fileOf(url)
     const info = await probeClip(file, signal)
-    if (at === 'time' && wanted > info.seconds) throw Object.assign(fail(`The video is only ${round(info.seconds)} s long`, 422, 'too-late'), { seconds: round(info.seconds) })
-    const moment = at === 'first' ? 0 : at === 'last' ? info.seconds : wanted
-    const filter = [info.squeezed ? 'scale=iw*sar:ih,setsar=1' : '', `scale=in_color_matrix=${info.matrix || (Math.min(info.width, info.height) >= 720 ? 'bt709' : 'bt601')}:out_range=pc${info.hdr ? ':out_transfer=bt709:out_primaries=bt709:intent=perceptual' : ''}`, 'format=rgb24'].filter(Boolean).join(',')
+    const end = info.lead + info.seconds
+    if (at === 'time' && wanted > end) throw Object.assign(fail(`The video is only ${round(end)} s long`, 422, 'too-late'), { seconds: round(end) })
+    const moment = at === 'last' ? end : wanted
+    const filter = [info.squeezed ? `${SQUARE},setsar=1` : '', `scale=in_color_matrix=${info.matrix || (Math.min(info.width, info.height) >= 720 ? 'bt709' : 'bt601')}:out_range=pc${info.hdr ? ':out_transfer=bt709:out_primaries=bt709:intent=perceptual' : ''}`, 'format=rgb24'].filter(Boolean).join(',')
     const part = join(mediaDir, `${name}.${randomUUID().slice(0, 8)}.part`)
     try {
+      const take = (from, ...only) => exec(ffmpeg, [...QUIET, ...input(file, '-ss', String(round(from, 4))), '-map', `0:${info.video}`, '-an', ...only, '-vf', filter, '-fps_mode', 'passthrough', '-c:v', 'png', '-update', '1', '-f', 'image2', part], { signal })
       // What is on screen at a moment is the last picture that began before it. Look back a little, and further when there was none.
-      for (const back of moment > 0 ? [0.3, 3, Infinity] : [Infinity]) {
-        const from = Math.max(0, moment - back)
-        const until = at === 'last' ? [] : ['-t', String(round(moment - from + 0.001, 4))]
-        await exec(ffmpeg, [...QUIET, ...input(file, '-ss', String(round(from, 4))), '-map', `0:${info.video}`, '-an', ...until, '-vf', filter, '-fps_mode', 'passthrough', ...(at === 'first' ? ['-frames:v', '1'] : []), '-c:v', 'png', '-update', '1', '-f', 'image2', part], { signal })
-        if (await exists(part)) break
+      if (at !== 'first') {
+        for (const back of [0.3, 3, Infinity]) {
+          const from = Math.max(0, moment - back)
+          await take(from, ...(at === 'last' ? [] : ['-t', String(round(moment - from + 0.001, 4))]))
+          if (from === 0 || await exists(part)) break
+        }
       }
+      if (!await exists(part)) await take(0, '-frames:v', '1')
       if (!await exists(part)) throw fail('No picture could be read at that moment', 422)
       await fsp.rename(part, target)
     } finally { await fsp.rm(part, { force: true }).catch(() => {}) }
     return { url: mediaUrl(name) }
   }
 
-  return { compose, frame, probe }
+  /** What a crash left unfinished. A day old, so that nothing another running dsh is working on is touched. */
+  async function sweep() {
+    for (const [dir, ours] of [[mediaDir, /^(upload|film|frame)-[\w.-]+\.part$/], [tmpdir(), /^ic-film-\w{6}$/]]) {
+      for (const name of await fsp.readdir(dir).catch(() => [])) {
+        if (!ours.test(name)) continue
+        const path = join(dir, name)
+        const { mtimeMs } = await fsp.stat(path).catch(() => ({ mtimeMs: Date.now() }))
+        if (Date.now() - mtimeMs > 24 * 3600 * 1000) await fsp.rm(path, { recursive: true, force: true }).catch(() => {})
+      }
+    }
+  }
+
+  return { compose, frame, probe, sweep }
 }

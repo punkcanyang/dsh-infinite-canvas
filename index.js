@@ -1191,6 +1191,14 @@ export function apply(ctx, config = {}) {
 
   const failure = (error) => ({ error: String((error && error.message) || error), code: (error && typeof error.code === 'string' && error.status && error.code) || undefined })
 
+  /** Work on this machine that is under way. Before dsh quits it is ended, so that no ffmpeg and no half file stays behind. */
+  const underWay = new Map()
+  async function untilQuit(gone, work) {
+    const done = work()
+    underWay.set(done, gone)
+    try { return await done } finally { underWay.delete(done) }
+  }
+
   async function handler(req, res) {
     // When the page goes away, whatever it was waiting for is cancelled upstream too.
     const gone = new AbortController()
@@ -1214,12 +1222,13 @@ export function apply(ctx, config = {}) {
       }
       if (method === 'POST' && sub === '/upload') {
         if (!sameOrigin(req)) return sendJson(res, 403, { error: 'forbidden' })
-        return await upload(req, res, gone.signal)
+        return await untilQuit(gone, () => upload(req, res, gone.signal))
       }
       if (method === 'POST' && Object.hasOwn(POST_ROUTES, sub)) {
         if (!sameOrigin(req)) return sendJson(res, 403, { error: 'forbidden' })
         const body = await readJson(req, 4 * 1024 * 1024)
-        return await POST_ROUTES[sub](req, res, body, gone.signal)
+        const work = () => POST_ROUTES[sub](req, res, body, gone.signal)
+        return await (sub === '/compose' || sub === '/frame' ? untilQuit(gone, work) : work())
       }
       sendJson(res, 404, { error: 'not found' })
     } catch (error) {
@@ -1228,5 +1237,10 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  films.sweep().catch(() => {})
+  ctx.effect(() => async () => {
+    for (const gone of underWay.values()) gone.abort()
+    await Promise.allSettled([...underWay.keys()])
+  }, 'infinite-canvas: work under way')
   ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: PREFIX, handler }), 'infinite-canvas: api route')
 }

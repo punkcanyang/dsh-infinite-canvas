@@ -17,6 +17,7 @@ const url = (name) => `/api/infinite-canvas/media/${name}`
 const fileOf = (u) => path.join(media, u.split('/').pop())
 let server
 let base
+let quit
 
 const ff = (...args) => { const r = spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-y', ...args], { maxBuffer: 1 << 28 }); assert.equal(r.status, 0, String(r.stderr).slice(-600)); return r }
 const clip = (name, src, seconds, { sound, rate = 24, more = [] } = {}) => ff('-f', 'lavfi', '-i', `${src}:r=${rate}:d=${seconds}`, ...(sound ? ['-f', 'lavfi', '-i', `${sound}:d=${seconds}`] : []), '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', ...(sound ? ['-c:a', 'aac'] : []), ...more, path.join(media, name))
@@ -41,8 +42,9 @@ const upload = async (data, type, more = {}) => { const r = await fetch(`${base}
 before(async () => {
   process.env.DSH_HOME = home
   fs.mkdirSync(media, { recursive: true })
+  for (const [name, age] of [['film-old.abc.part', 48], ['upload-new.part', 1], ['my.part', 48]]) { const f = path.join(media, name); fs.writeFileSync(f, 'x'); const t = new Date(Date.now() - age * 3600e3); fs.utimesSync(f, t, t) }
   let handler
-  apply({ effect: (f) => f(), webServer: { register: (r) => { handler = r.handler } } }, {})
+  apply({ effect: (f) => { const end = f(); if (typeof end === 'function') quit = end }, webServer: { register: (r) => { handler = r.handler } } }, {})
   server = http.createServer((q, s) => handler(q, s))
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   base = `http://127.0.0.1:${server.address().port}/api/infinite-canvas`
@@ -231,6 +233,10 @@ test('the same request gives the same film without cutting it again; another one
   assert.equal((await compose(body)).film.url, a.film.url); assert.ok(fs.existsSync(a.file))
 })
 
+test('files a crash left behind are removed after a day, and only those', () => {
+  assert.deepEqual(['film-old.abc.part', 'upload-new.part', 'my.part'].map((f) => fs.existsSync(path.join(media, f))), [false, true, true])
+})
+
 test('stopping ends ffmpeg and leaves nothing behind', real, async () => {
   ff('-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30:d=40', '-c:v', 'libx264', '-preset', 'ultrafast', path.join(media, 'long.mp4'))
   const before = fs.readdirSync(media).sort()
@@ -298,4 +304,89 @@ test('an upload that is cut off leaves nothing behind', async () => {
   })
   for (let i = 0; i < 60 && fs.readdirSync(media).length !== before; i += 1) await new Promise((f) => setTimeout(f, 50))
   assert.equal(fs.readdirSync(media).length, before)
+})
+
+// ------------------------------------------------------------ found in review
+
+/** When white flashes are seen and when beeps are heard. */
+const flashes = (file) => { const d = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', 'fps=100,scale=1:1,format=gray', '-f', 'rawvideo', '-'], { maxBuffer: 1 << 26 }).stdout; return [...d].flatMap((v, i) => (v > 128 && !(d[i - 1] > 128) ? [i / 100] : [])) }
+const beeps = (file) => { const d = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-vn', '-ac', '1', '-ar', '1000', '-f', 's16le', '-'], { maxBuffer: 1 << 26 }).stdout; const at = []; let last = -1e9; for (let i = 0; i < d.length / 2; i += 1) if (Math.abs(d.readInt16LE(i * 2)) > 3000) { if (i - last > 200) at.push(i / 1000); last = i } return at }
+
+test('a clip whose picture starts after its sound: in step, and every frame can be taken', real, async () => {
+  ff('-f', 'lavfi', '-i', "nullsrc=s=160x90:r=30:d=4,geq=lum='if(lt(mod(T+0.001,1),0.1),235,16)':cb=128:cr=128", '-f', 'lavfi', '-i', "aevalsrc='0.5*sin(2*PI*440*t)*lt(mod(t,1),0.1)':d=4:s=48000", '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '24', '-c:a', 'aac', path.join(home, 'step.mp4'))
+  for (const ext of ['mp4', 'mkv']) ff('-i', path.join(home, 'step.mp4'), '-ss', '0.7', '-c', 'copy', path.join(media, `late.${ext}`))
+  ff('-i', path.join(home, 'step.mp4'), '-c', 'copy', '-movflags', 'frag_keyframe+empty_moov', path.join(media, 'frag.mp4'))
+  for (const name of ['late.mp4', 'late.mkv', 'frag.mp4']) {
+    const r = await compose({ clips: [url(name)] })
+    const [see, hear] = [flashes(r.file), beeps(r.file)]
+    assert.ok(see.length >= 2 && see.every((t) => hear.some((x) => Math.abs(x - t) < 0.06)), `${name}: ${see} / ${hear}`)
+    const pictures = spawnSync('ffprobe', ['-v', 'error', '-count_packets', '-select_streams', 'v', '-show_entries', 'stream=nb_read_packets', '-of', 'csv=p=0', path.join(media, name)]).stdout
+    assert.ok(Math.abs(r.film.seconds - parseInt(pictures, 10) / 30) < 0.05, `${name}: ${r.film.seconds} s for ${parseInt(pictures, 10)} pictures`)
+    for (const at of ['first', 'last']) assert.equal((await frame({ video: url(name), at })).status, 200, `${name} ${at}`)
+    for (const seconds of [0, 1, 3]) assert.equal((await frame({ video: url(name), at: 'time', seconds })).status, 200, `${name} ${seconds}`)
+  }
+})
+
+test('narration that is cut off takes its subtitles with it', real, async () => {
+  const cues = parseSrt((await compose({ clips: [url('red.mp4')], voices: [url('voice.wav')], longVoice: 'trim', subtitles: ['慢慢滴。\n才够冰。\n一口夏天。'] })).film.srt)
+  assert.deepEqual(cues.map((c) => c.text), ['慢慢滴。', '才够冰。'])
+  assert.ok(Math.abs(cues[1].start - 0.9) < 0.06 && cues[1].end <= 2)
+  const second = await compose({ clips: [url('green.mp4')], voices: [url('voice.wav'), url('short.wav')], longVoice: 'trim', subtitles: ['甲', '乙'] })
+  assert.deepEqual(parseSrt(second.film.srt).map((c) => c.text), ['甲'])
+})
+
+test('other subtitles do not change the film', real, async () => {
+  const body = { clips: [url('red.mp4')], voices: [url('short.wav')] }
+  const [a, b] = [await compose({ ...body, subtitles: ['Hello thre.'] }), await compose({ ...body, subtitles: ['Hello three.'] })]
+  assert.equal(a.film.url, b.film.url); assert.equal(b.steps.length, 0)
+  assert.notEqual(a.film.srtUrl, b.film.srtUrl)
+  assert.match(fs.readFileSync(fileOf(b.film.srtUrl), 'utf8'), /Hello three\./)
+  assert.equal(a.film.url, (await compose(body)).film.url)
+  assert.equal(a.film.speech, undefined)
+})
+
+test('quiet or noisy narration still tells where it pauses', real, async () => {
+  for (const [name, voice, noise] of [['faint', 0.006, 0], ['noisy', 0.25, 0.012]]) {
+    ff('-f', 'lavfi', '-i', `aevalsrc='${voice}*sin(2*PI*220*t)*between(t,1,3)*lt(mod(t,1),0.8)+${noise}*(2*random(0)-1)':d=4:s=48000`, path.join(media, `${name}.wav`))
+    const cues = parseSrt((await compose({ clips: [url('red.mp4'), url('red.mp4')], voices: [url(`${name}.wav`)], subtitles: ['一二三。\n四五六。'] })).film.srt)
+    assert.ok(Math.abs(cues[0].start - 1) < 0.1 && Math.abs(cues[0].end - 1.9) < 0.1 && Math.abs(cues[1].end - 2.8) < 0.1, `${name} ${JSON.stringify(cues)}`)
+  }
+})
+
+test('short, sharp sounds reach the target too', real, async () => {
+  ff('-i', path.join(media, 'red.mp4'), '-f', 'lavfi', '-i', "aevalsrc='0.4*sin(2*PI*2000*t)*exp(-200*mod(t,0.4))+0.0005*(2*random(0)-1)':d=2:s=48000", '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', path.join(media, 'ticks.mp4'))
+  const { lufs, peak } = loud((await compose({ clips: [url('ticks.mp4'), url('ticks.mp4')] })).file)
+  assert.ok(Math.abs(lufs + 14) <= 1 && peak <= -0.5, `${lufs} LUFS, ${peak} dBTP`)
+})
+
+test('a recording without a frame rate does not set one of 60; rounding leaves no black line', real, async () => {
+  const webm = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=320x180:r=24:d=2', '-c:v', 'libvpx', '-deadline', 'realtime', '-f', 'webm', 'pipe:1'], { maxBuffer: 1 << 26 }).stdout
+  fs.writeFileSync(path.join(media, 'rec.webm'), webm)
+  const r = await compose({ clips: [url('rec.webm')] })
+  assert.deepEqual([r.film.fps, r.film.seconds], [24, 2])
+  ff('-f', 'lavfi', '-i', 'color=white:s=720x480:r=24:d=0.5,setsar=32/27', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', path.join(media, 'dv.mp4'))
+  const dv = await compose({ clips: [url('dv.mp4')] })
+  assert.ok(colour(dv.file, 2, 'iw-2:ih/2').every((v) => v > 240), String(colour(dv.file, 2, 'iw-2:ih/2')))
+  const still = await frame({ video: url('dv.mp4'), at: 'first' })
+  assert.ok(colour(fileOf(still.url), 0, 'iw-2:ih/2').every((v) => v > 240))
+})
+
+test('a music file without a sample, and a damaged video, are refused in words', real, async () => {
+  const wav = Buffer.alloc(44); wav.write('RIFF', 0); wav.writeUInt32LE(36, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36)
+  fs.writeFileSync(path.join(media, 'empty.wav'), wav)
+  assert.equal((await compose({ clips: [url('red.mp4')], music: url('empty.wav') }, { signal: AbortSignal.timeout(8000) })).code, 'no-sound')
+  const half = fs.readFileSync(path.join(media, 'red.mp4')).subarray(0, 6000)
+  const r = await upload(half, 'video/mp4')
+  assert.deepEqual([r.status, r.code], [422, 'unreadable']); assert.ok(!r.error.includes('/'))
+  fs.writeFileSync(path.join(media, 'half.mp4'), half)
+  assert.equal((await frame({ video: url('half.mp4') })).code, 'unreadable')
+})
+
+test('quitting ends what is under way before it returns', real, async () => {
+  const before = fs.readdirSync(media).sort()
+  const r = await fetch(`${base}/compose`, { method: 'POST', headers, body: JSON.stringify({ clips: [url('long.mp4')], ratio: '1:1' }) })
+  await r.body.getReader().read()
+  await quit()
+  assert.deepEqual(fs.readdirSync(media).sort(), before)
+  assert.ok(!spawnSync('pgrep', ['-f', `${media}.*long.mp4`]).stdout.length)
 })

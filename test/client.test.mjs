@@ -1489,3 +1489,21 @@ test('film and frame links from someone else are not opened', () => {
   assert.deepEqual(doc({ video: { type: 'video', url: FILM.url }, __film: { type: 'meta', url: 'https://evil.example/a.srt' } }).outputs, {})
   assert.ok(doc({ video: { type: 'video', url: FILM.url }, __film: { type: 'meta', url: FILM.srtUrl } }).outputs.video)
 })
+
+test('undoing an order change says which node it concerned', () => {
+  const c = make([...['a', 'b', 'c'].map((x) => upl(x, 'input.video', V(x))), { id: 'f', type: 'compose', params: {} }, { id: 'g', type: 'compose', params: {} }],
+    [['a', 'video', 'f', 'video'], ['a', 'video', 'g', 'video'], ['b', 'video', 'f', 'video']], () => json({}))
+  c.engine.moveLink('f', 'video', 0, 1)
+  assert.deepEqual([...new Set(c.engine.undo().near)], ['f'])
+  assert.deepEqual([...new Set(c.engine.redo().near)], ['f'])
+})
+
+test('a change to the subtitles alone makes no new video below the film', async () => {
+  const c = make([upl('a', 'input.video', V('a')), { id: 't', type: 'note', text: 'Hello thre.' }, { id: 'f', type: 'compose', params: {} }, { id: 'g', type: 'frame', params: {} }, { id: 'v', type: 'video', params: { model: 'm', prompt: 'x' } }],
+    [['a', 'video', 'f', 'video'], ['t', 'text', 'f', 'subtitle'], ['f', 'video', 'g', 'video'], ['g', 'image', 'v', 'frame']],
+    (p, body, o) => (p === '/compose' ? ndjson({ film: { ...FILM, srt: body.subtitles[0] } }) : p === '/frame' ? json({ url: `${MEDIA}frame-1.png` }) : VIDEO_JOB()(p, body, o)))
+  await c.engine.runAll()
+  c.engine.edit('t', { text: 'Hello three.' })
+  await c.engine.runChanged()
+  assert.deepEqual([c.count('/compose'), c.count('/frame'), c.count('/video'), c.get('f').outputs.srt.text], [2, 1, 1, 'Hello three.'])
+})
