@@ -427,10 +427,10 @@ window.__ModuleLoader__.load({
         noOpenBoards: 'No canvas is open', loading: 'Loading…', savedIn: 'Saved in {dir}', saveFailed: 'Save failed: {msg}', saveUnclear: 'the save was not confirmed',
         clashChanged: 'This canvas was changed elsewhere. Your changes here are not saved', clashGone: 'This canvas was deleted elsewhere. What is here is not saved', clashCopy: 'Save mine as a copy', clashTake: 'Discard mine and load the new version', clashClose: 'Discard it and close the tab',
         unsavedCopy: 'changes from another window', damagedBoard: 'Damaged file', 'err.damaged': 'This canvas file is damaged and cannot be read. It is still in the save folder', 'err.gone': 'This canvas was deleted elsewhere',
-        exportPack: 'Export with media (zip)', packMissing: 'Exported, but {n} media files are no longer on this computer and were left out', importMissing: 'Imported "{name}", but {n} media files were not in the file: upload them again or run those nodes', importing: 'Importing…',
+        exportPack: 'Export with media (zip)', packMissing: 'Exported without {n} of its media files, no longer on this computer', importMissing: 'Imported "{name}" without {n} of its media files, which the file did not hold: upload them again or run those nodes', importing: 'Importing…',
         'err.bad-pack': 'No canvas could be read from this zip: it is incomplete, or there is none in it', 'err.pack-too-large': 'The media add up to more than 4 GB, which is too much for one file',
         media: 'Media', mediaTotal: '{n} files, {size}', mediaUnusedOnly: 'Unused', mediaAll: 'All', mediaNone: 'No media yet', mediaAllUsed: 'Nothing to clear out', mediaUnused: 'Used by no canvas', mediaFresh: 'Just made, kept for now', mediaDeleted: 'Used only by recently deleted canvases', mediaOpen: 'An open canvas may still need it', mediaUsedBy: 'Used in {names}',
-        mediaClean: 'Move unused to the Trash ({n}, {size})', mediaCleanAsk: 'Move {n} media files to the Trash? They take up {size}', mediaCleanGo: 'Move to Trash', mediaCleaned: 'Moved {n} media files to the Trash', mediaCleanedTo: 'Moved {n} media files to {dir}', mediaMore: '{n} more not shown', mediaOne: 'Move to Trash', mediaStuck: '{n} could not be moved and may be locked', mediaUnlinked: 'No canvas in {dir} uses any of these files. If the save folder was changed, or its disk is not connected, do not clear anything yet.', 'err.no-boards-folder': 'The folder with the canvases is not there, so nobody can tell which media are still used',
+        mediaClean: 'Move unused to the Trash ({n}, {size})', mediaCleanAsk: 'Move {n} of these files to the Trash? Together {size}', mediaCleanGo: 'Move to Trash', mediaCleaned: 'Moved to the Trash: {n}', mediaCleanedTo: 'Moved to {dir}: {n}', mediaMore: '{n} more not shown', mediaOne: 'Move to Trash', mediaStuck: '{n} could not be moved and may be locked', mediaUnlinked: 'No canvas in {dir} uses any of these files. If the save folder was changed, or its disk is not connected, do not clear anything yet.', 'err.no-boards-folder': 'The folder with the canvases is not there, so nobody can tell which media are still used',
         importInvalid: 'Not a valid canvas file', justNow: 'just now', minutesAgo: '{n} min ago', hoursAgo: '{n} h ago', daysAgo: '{n} d ago',
         'st.manual': 'Needs you', 'st.interrupted': 'Interrupted',
         unparseable: 'The model\'s reply could not be read, so no branch was chosen', reviewUnparseable: 'The reviewer\'s reply could not be read. Nothing was scored and no redo was started',
@@ -1319,6 +1319,7 @@ window.__ModuleLoader__.load({
 .dic-media-thumb:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 .dic-media-thumb img{width:100%;height:100%;object-fit:cover}
 .dic-media-where{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dic-media-warn{margin-bottom:8px;padding:6px 8px;border-radius:6px;font-size:12px;word-break:break-word;color:var(--dsw-alias-label-primary);background:color-mix(in srgb,#f59e0b 16%,var(--dsw-alias-bg-base))}
 .dic-media-clean{flex:none;padding:8px 12px 0;border-top:1px solid var(--dsw-alias-border-l1)}
 .dic-empty-state{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--dsw-alias-label-secondary)}
 .dic-root{position:relative;flex:1 1 auto;width:100%;height:auto;min-height:0;overflow:hidden;outline:none;
@@ -4453,8 +4454,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           try {
             const { items, dir, unlinked } = await boardApi('/media');
             const held = heldMedia();
-            const all = items.map((x) => (x.state === 'unused' && held(x.name) ? { ...x, state: 'open' } : x));
-            media.set({ status: 'ready', dir, items: all, unlinked: unlinked && !all.some((x) => x.state === 'open') });
+            media.set({ status: 'ready', dir, unlinked, items: items.map((x) => (x.state === 'unused' && held(x.name) ? { ...x, state: 'open' } : x)) });
           } catch (e) { media.set((m) => ({ ...m, status: 'error', error: String(worded(e).message || e) })); }
         },
         /** Resolves to what there is to say about it. */
@@ -4581,7 +4581,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
             x.state === 'unused' ? h('div', { className: 'dic-lib-actions' }, iconBtn(t('mediaOne'), media.unlinked ? () => setAsking([x]) : clean([x]), ICONS.trash(13), { disabled: busy })) : null)),
           list.length > MEDIA_ROWS ? h('div', { className: 'dic-out-empty' }, tf(t, 'mediaMore', { n: list.length - MEDIA_ROWS })) : null),
         !unused.length ? null : h('div', { className: 'dic-row dic-media-clean' }, asking
-          ? [h('span', { key: 'a', role: 'alert', style: { flex: '1 1 100%' } }, media.unlinked ? h('div', { className: 'dic-err', style: { marginBottom: 6 } }, tf(t, 'mediaUnlinked', { dir: boards.library.get().dir })) : null, tf(t, 'mediaCleanAsk', { n: going.length, size: sizeText(sumOf(going)) })),
+          ? [h('span', { key: 'a', role: 'alert', style: { flex: '1 1 100%' } }, media.unlinked ? h('div', { className: 'dic-media-warn' }, tf(t, 'mediaUnlinked', { dir: boards.library.get().dir })) : null, tf(t, 'mediaCleanAsk', { n: going.length, size: sizeText(sumOf(going)) })),
             h('button', { key: 'b', type: 'button', className: 'dic-ghost dic-danger-text', disabled: busy, onClick: clean(going) }, t('mediaCleanGo')),
             h('button', { key: 'c', type: 'button', className: 'dic-ghost', autoFocus: true, disabled: busy, onClick: () => setAsking(false) }, t('cancel'))]
           : h('button', { type: 'button', className: 'dic-ghost', onClick: () => setAsking(true) }, tf(t, 'mediaClean', { n: unused.length, size: sizeText(sumOf(unused)) }))));
