@@ -514,23 +514,21 @@ export function apply(ctx, config = {}) {
     if (!body.model || !body.prompt) return sendJson(res, 400, { error: 'model and prompt are required' })
     const n = Math.min(4, Math.max(1, Number(body.n) || 1))
     const refs = Array.isArray(body.images) ? body.images.slice(0, 8) : []
-    let up
-    if (refs.length) {
+    const files = []
+    for (const url of refs) files.push(await readMedia(url))
+    const size = body.size && body.size !== 'auto' ? String(body.size) : undefined
+    const ask = (count) => {
+      if (!files.length) return postJson('/v1/images/generations', { model: body.model, prompt: String(body.prompt), n: count, size }, signal)
       const form = new FormData()
       form.set('model', body.model)
       form.set('prompt', String(body.prompt))
-      form.set('n', String(n))
-      if (body.size && body.size !== 'auto') form.set('size', String(body.size))
-      for (const url of refs) {
-        const { buf, mime, ext } = await readMedia(url)
-        form.append(refs.length > 1 ? 'image[]' : 'image', new Blob([buf], { type: mime }), `ref.${ext}`)
-      }
-      up = await upstream('/v1/images/edits', { method: 'POST', body: form, signal })
-    } else {
-      const payload = { model: body.model, prompt: String(body.prompt), n }
-      if (body.size && body.size !== 'auto') payload.size = String(body.size)
-      up = await postJson('/v1/images/generations', payload, signal)
+      form.set('n', String(count))
+      if (size) form.set('size', size)
+      for (const { buf, mime, ext } of files) form.append(files.length > 1 ? 'image[]' : 'image', new Blob([buf], { type: mime }), `ref.${ext}`)
+      return upstream('/v1/images/edits', { method: 'POST', body: form, signal })
     }
+    // A model that makes one picture at a time may turn the request down. The page asks for the rest itself.
+    const up = await ask(n).catch((e) => { if (n > 1 && (e.upstream === 400 || e.upstream === 422)) return ask(1); throw e })
     const json = await up.json()
     const images = await saveImageItems(Array.isArray(json.data) ? json.data.slice(0, n) : [], signal)
     if (!images.length) return sendJson(res, 502, { error: 'The model returned no image' })

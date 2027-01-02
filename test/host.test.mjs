@@ -279,6 +279,30 @@ test('image addresses may not lead into the local network', async () => {
   } finally { secret.close() }
 })
 
+test('the number of pictures reaches the gateway, and a model that takes one at a time gets one', async () => {
+  const b64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+  let refuse = 0
+  const seen = []
+  gate = (call, req, res) => {
+    if (!call.url.startsWith('/v1/images/')) return false
+    const body = String(call.body)
+    const n = call.url.endsWith('edits') ? Number(/name="n"\r\n\r\n(\d+)/.exec(body)[1]) : JSON.parse(body).n
+    seen.push([call.url.slice(11), n])
+    if (refuse && n > 1) { res.writeHead(refuse, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'n must be 1' } })); return true }
+    return send(res, { data: Array.from({ length: n }, () => ({ b64_json: b64 })) })
+  }
+  const made = await post('/image', { model: 'm', prompt: 'x', n: 4 })
+  assert.equal(new Set(made.images).size, 4)
+  assert.equal((await post('/image', { model: 'm', prompt: 'x', n: 3, images: [made.images[0], made.images[1]] })).images.length, 3)
+  assert.equal((await post('/image', { model: 'm', prompt: 'x' })).images.length, 1)
+  assert.deepEqual(seen.splice(0), [['generations', 4], ['edits', 3], ['generations', 1]])
+  for (refuse of [400, 422]) assert.equal((await post('/image', { model: 'm', prompt: 'x', n: 4 })).images.length, 1)
+  assert.equal((await post('/image', { model: 'm', prompt: 'x', n: 2, images: [made.images[0]] })).images.length, 1)
+  assert.deepEqual(seen.splice(0), [['generations', 4], ['generations', 1], ['generations', 4], ['generations', 1], ['edits', 2], ['edits', 1]])
+  for (refuse of [402, 429, 500]) assert.equal((await post('/image', { model: 'm', prompt: 'x', n: 4 })).status, 502) // may have been paid for, or will not be helped by asking for less
+  assert.equal(seen.length, 3)
+})
+
 test('the list of canvases cannot be overwritten as if it were a canvas', async () => {
   for (const id of ['index', 'INDEX']) assert.equal((await post(`/boards/${id}`, { doc: { notes: [] } })).status, 400)
   assert.equal((await post('/boards/index/delete', {})).status, 400)
