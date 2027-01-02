@@ -320,6 +320,10 @@ window.__ModuleLoader__.load({
         noOpenBoards: '没有打开的画布', loading: '加载中…', savedIn: '存档位置：{dir}', saveFailed: '保存失败：{msg}',
         clashChanged: '这张画布在别处改过，这里的改动还没有存下来', clashGone: '这张画布在别处被删掉了，这里的内容还没有存下来', clashCopy: '把这里的存成副本', clashTake: '放弃这里的改动，载入新版', clashClose: '不留了，关闭分页',
         unsavedCopy: '另一窗口的改动', damagedBoard: '文件损坏，读不了', 'err.damaged': '这个画布文件损坏了，读不出来。文件还在存档文件夹里', 'err.gone': '这张画布在别处被删掉了',
+        exportPack: '连素材一起导出（zip）', packMissing: '已导出，但有 {n} 个素材已经不在这台电脑上，没能放进去', importMissing: '已导入「{name}」，但有 {n} 个素材不在文件里，要重新上传或重跑', importing: '正在导入…',
+        'err.bad-pack': '这个 zip 读不出画布：文件不完整，或者里面没有画布', 'err.pack-too-large': '素材合计超过 4 GB，放不进一个文件',
+        media: '素材', mediaTotal: '共 {n} 个，占 {size}', mediaUnusedOnly: '没用到的', mediaAll: '全部', mediaNone: '还没有素材', mediaAllUsed: '没有可以清理的素材', mediaUnused: '没有画布用到', mediaFresh: '刚生成，先留着', mediaDeleted: '只有最近删除的画布用到', mediaOpen: '打开着的画布还可能用到', mediaUsedBy: '用在 {names}',
+        mediaClean: '把没用到的移到废纸篓（{n} 个，{size}）', mediaCleanAsk: '把 {n} 个素材移到废纸篓？一共 {size}', mediaCleanGo: '移到废纸篓', mediaCleaned: '已把 {n} 个素材移到废纸篓', mediaCleanedTo: '已移走 {n} 个素材，放在 {dir}', mediaMore: '还有 {n} 个没有列出', mediaOne: '移到废纸篓',
         importInvalid: '不是有效的画布文件', justNow: '刚刚', minutesAgo: '{n} 分钟前', hoursAgo: '{n} 小时前', daysAgo: '{n} 天前',
         'st.manual': '待人工', 'st.interrupted': '已中断',
         unparseable: '模型的回答读不懂，没有替你做决定', reviewUnparseable: '审核模型的回答读不懂，没有打分，也不会触发重做',
@@ -423,6 +427,10 @@ window.__ModuleLoader__.load({
         noOpenBoards: 'No canvas is open', loading: 'Loading…', savedIn: 'Saved in {dir}', saveFailed: 'Save failed: {msg}',
         clashChanged: 'This canvas was changed elsewhere. Your changes here are not saved', clashGone: 'This canvas was deleted elsewhere. What is here is not saved', clashCopy: 'Save mine as a copy', clashTake: 'Discard mine and load the new version', clashClose: 'Discard it and close the tab',
         unsavedCopy: 'changes from another window', damagedBoard: 'Damaged file', 'err.damaged': 'This canvas file is damaged and cannot be read. It is still in the save folder', 'err.gone': 'This canvas was deleted elsewhere',
+        exportPack: 'Export with media (zip)', packMissing: 'Exported, but {n} media files are no longer on this computer and were left out', importMissing: 'Imported "{name}", but {n} media files were not in the file: upload them again or run those nodes', importing: 'Importing…',
+        'err.bad-pack': 'No canvas could be read from this zip: it is incomplete, or there is none in it', 'err.pack-too-large': 'The media add up to more than 4 GB, which is too much for one file',
+        media: 'Media', mediaTotal: '{n} files, {size}', mediaUnusedOnly: 'Unused', mediaAll: 'All', mediaNone: 'No media yet', mediaAllUsed: 'Nothing to clear out', mediaUnused: 'Used by no canvas', mediaFresh: 'Just made, kept for now', mediaDeleted: 'Used only by recently deleted canvases', mediaOpen: 'An open canvas may still need it', mediaUsedBy: 'Used in {names}',
+        mediaClean: 'Move unused to the Trash ({n}, {size})', mediaCleanAsk: 'Move {n} media files to the Trash? They take up {size}', mediaCleanGo: 'Move to Trash', mediaCleaned: 'Moved {n} media files to the Trash', mediaCleanedTo: 'Moved {n} media files to {dir}', mediaMore: '{n} more not shown', mediaOne: 'Move to Trash',
         importInvalid: 'Not a valid canvas file', justNow: 'just now', minutesAgo: '{n} min ago', hoursAgo: '{n} h ago', daysAgo: '{n} d ago',
         'st.manual': 'Needs you', 'st.interrupted': 'Interrupted',
         unparseable: 'The model\'s reply could not be read, so no branch was chosen', reviewUnparseable: 'The reviewer\'s reply could not be read. Nothing was scored and no redo was started',
@@ -1136,6 +1144,8 @@ window.__ModuleLoader__.load({
         /** Write to a node that is off the canvas. */
         patch(id, change) { if (away.has(id)) away.set(id, change(away.get(id))); },
         can: () => ({ undo: past.length, redo: future.length }),
+        /** Everything undo or redo could bring back, as text. */
+        held: () => JSON.stringify([...away.values(), ...[...past, ...future, ...(shelf ? shelf.steps : [])].map((s) => [...s.fields.values()])]),
         away,
       };
     }
@@ -1304,6 +1314,12 @@ window.__ModuleLoader__.load({
 .dic-clash{flex:none;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;font-size:13px;color:var(--dsw-alias-label-primary);
   background:color-mix(in srgb,#f59e0b 16%,var(--dsw-alias-bg-base));border-bottom:1px solid color-mix(in srgb,#f59e0b 45%,transparent)}
 .dic-clash>span{flex:1;min-width:220px}
+.dic-media-row{cursor:default}
+.dic-media-thumb{flex:none;width:44px;height:34px;display:flex;align-items:center;justify-content:center;border-radius:6px;overflow:hidden;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary)}
+.dic-media-thumb:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dic-media-thumb img{width:100%;height:100%;object-fit:cover}
+.dic-media-where{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dic-media-clean{flex:none;padding:8px 12px 0;border-top:1px solid var(--dsw-alias-border-l1)}
 .dic-empty-state{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--dsw-alias-label-secondary)}
 .dic-root{position:relative;flex:1 1 auto;width:100%;height:auto;min-height:0;overflow:hidden;outline:none;
   background-color:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);user-select:none;-webkit-user-select:none;touch-action:none;cursor:default;font-size:13px}
@@ -4041,6 +4057,8 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         return { ...l, boards };
       });
 
+      const media = createStore(() => ({ status: 'loading', items: [] }));
+      const download = (href, name) => { const a = document.createElement('a'); a.href = href; a.download = name; a.click(); };
       const trash = createStore(() => []);
       const loadTrash = async () => { try { trash.set((await boardApi('/trash')).boards || []); } catch (_) { /* the library itself reports a lost connection */ } };
 
@@ -4358,20 +4376,47 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           await loadTrash();
         },
         async exportBoard(id) {
-          const meta = library.get().boards.find((b) => b.id === id);
-          const name = (meta && meta.name) || t('boardName');
+          const name = nameOfBoard(id);
           const blob = new Blob([JSON.stringify({ kind: 'dsh-infinite-canvas', name, doc: withoutRuns(await docOf(id)) }, null, 2)], { type: 'application/json' });
-          const a = document.createElement('a');
-          a.href = URL.createObjectURL(blob);
-          a.download = `${name.replace(/[\\/:*?"<>|]+/g, '_')}.canvas.json`;
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+          const href = URL.createObjectURL(blob);
+          download(href, `${name.replace(/[\\/:*?"<>|]+/g, '_')}.canvas.json`);
+          setTimeout(() => URL.revokeObjectURL(href), 1000);
         },
+        /** The canvas and everything it shows, in one file. Resolves to what there is to say about it. */
+        async exportPack(id) {
+          const j = await boardApi('/pack', { name: nameOfBoard(id), doc: withoutRuns(await docOf(id)) }).catch((e) => { throw worded(e); });
+          download(`${API}/pack/${j.token}`, '');
+          return j.missing ? tf(t, 'packMissing', { n: j.missing }) : null;
+        },
+        /** Resolves to what there is to say about it. */
         async importFile(file) {
-          const j = JSON.parse(await file.text());
-          const doc = normalizeDoc(j.doc || j);
+          const packed = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+          let j;
+          if (packed[0] === 0x50 && packed[1] === 0x4b) {
+            const res = await fetch(API + '/unpack', { method: 'POST', headers: { 'content-type': 'application/zip', 'x-infinite-canvas': '1' }, body: file });
+            j = await res.json().catch(() => ({}));
+            if (!res.ok) throw worded(Object.assign(new Error(j.error || String(res.status)), { status: res.status, code: j.code }));
+          } else { try { j = JSON.parse(await file.text()); } catch (_) { throw new Error(t('importInvalid')); } }
+          const doc = normalizeDoc((j && j.doc) || j);
           if (!doc) throw new Error(t('importInvalid'));
-          return create(withoutRuns(doc), j.name || file.name.replace(/\.canvas\.json$|\.json$/i, ''));
+          const name = (typeof j.name === 'string' && j.name.trim()) || file.name.replace(/(\.canvas)?\.(json|zip)$/i, '');
+          await create(withoutRuns(doc), name);
+          return j.missing ? tf(t, 'importMissing', { name, n: j.missing }) : null;
+        },
+        media,
+        async loadMedia() {
+          try {
+            const { items, dir } = await boardApi('/media');
+            // What an open canvas holds may not be saved yet, and undo may bring back what it has no more.
+            const held = [...instances.values()].map((inst) => JSON.stringify(inst.store.get()) + inst.engine.history.held()).join('\n');
+            media.set({ status: 'ready', dir, items: items.map((x) => (x.state === 'unused' && held.includes(x.name.replace(/^(film-\w+)\..*$/, '$1')) ? { ...x, state: 'open' } : x)) });
+          } catch (e) { media.set((m) => ({ ...m, status: 'error', error: String(worded(e).message || e) })); }
+        },
+        /** Resolves to what there is to say about it. */
+        async cleanMedia(names) {
+          const j = await boardApi('/media/clean', { names }).catch((e) => { throw worded(e); });
+          await this.loadMedia();
+          return tf(t, j.folder ? 'mediaCleanedTo' : 'mediaCleaned', { n: j.moved.length, dir: j.folder });
         },
         reveal: () => boardApi('/boards/reveal', {}),
         disposeAll() { for (const inst of instances.values()) inst.dispose(); instances.clear(); },
@@ -4391,6 +4436,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
     const iconBtn = (title, onClick, icon, extra) => h('button', Object.assign({ type: 'button', className: 'dic-tab-mini', title, 'aria-label': title, onClick }, extra), icon);
     const ICON_X = (s) => svgIcon(s, [h('path', { key: 'a', d: 'M6 6l12 12M18 6L6 18' })]);
     const ICON_EXPORT = (s) => svgIcon(s, [h('path', { key: 'a', d: 'M12 15V3M7 8l5-5 5 5M5 14v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5' })]);
+    const ICON_PACK = (s) => svgIcon(s, [h('path', { key: 'a', d: 'M4 8l8-4 8 4v8l-8 4-8-4z' }), h('path', { key: 'b', d: 'M4 8l8 4 8-4M12 12v8' })]);
     const ICON_EDIT = (s) => svgIcon(s, [h('path', { key: 'a', d: 'M4 20h4L19 9l-4-4L4 16z' })]);
     const ICON_LIB = (s) => svgIcon(s, [h('rect', { key: 'a', x: 3, y: 4, width: 7, height: 16, rx: 1.5 }), h('rect', { key: 'b', x: 13, y: 4, width: 8, height: 7, rx: 1.5 }), h('rect', { key: 'c', x: 13, y: 13, width: 8, height: 7, rx: 1.5 })]);
 
@@ -4423,11 +4469,11 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       editing ? null : iconBtn(t('closeTab'), () => boards.close(board.id), ICON_X(12)));
     }
 
-    function LibraryRow({ board, isOpen, running, t, boards, onOpen }) {
+    function LibraryRow({ board, isOpen, running, t, boards, onOpen, guard }) {
       const [editing, setEditing] = useState(false);
       const [confirming, setConfirming] = useState(false);
       const [busy, setBusy] = useState(false);
-      const act = (fn) => async (e) => { e.stopPropagation(); setBusy(true); try { await fn(); } finally { setBusy(false); } };
+      const act = (fn) => async (e) => { e.stopPropagation(); setBusy(true); try { await guard(fn)(); } finally { setBusy(false); } };
       if (confirming) {
         return h('div', { className: 'dic-lib-row dic-lib-confirm', role: 'alert' },
           h('span', { className: 'dic-lib-name' }, tf(t, 'confirmDelete', { name: board.name })),
@@ -4441,7 +4487,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       },
       h('div', { className: 'dic-lib-main' },
         editing
-          ? h(InlineName, { className: 'dic-input', value: board.name, onCommit: (v) => { setEditing(false); boards.rename(board.id, v); }, onCancel: () => setEditing(false) })
+          ? h(InlineName, { className: 'dic-input', value: board.name, onCommit: (v) => { setEditing(false); guard(() => boards.rename(board.id, v))(); }, onCancel: () => setEditing(false) })
           : h('div', { className: 'dic-lib-name' },
             running ? h('span', { className: 'dic-spin', title: t('boardRunning') }) : null,
             board.name,
@@ -4451,7 +4497,45 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         iconBtn(t('rename'), () => setEditing(true), ICON_EDIT(13)),
         iconBtn(t('duplicateBoard'), act(() => boards.duplicate(board.id)), ICONS.copy(13), { disabled: busy }),
         iconBtn(t('exportBoard'), act(() => boards.exportBoard(board.id)), ICON_EXPORT(13), { disabled: busy }),
+        iconBtn(t('exportPack'), act(() => boards.exportPack(board.id)), ICON_PACK(13), { disabled: busy }),
         iconBtn(t('deleteBoard'), () => setConfirming(true), ICONS.trash(13))));
+    }
+
+    const sizeText = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
+    const sumOf = (items) => items.reduce((n, x) => n + x.size, 0);
+    const MEDIA_ROWS = 200;
+
+    /** Everything in the media folder, and a way to clear out what nothing uses. */
+    function MediaPane({ t, boards, names, guard }) {
+      const media = useSyncExternalStore(boards.media.subscribe, () => boards.media.get());
+      const [all, setAll] = useState(false);
+      const [asking, setAsking] = useState(false);
+      const [busy, setBusy] = useState(false);
+      useEffect(() => { boards.loadMedia(); }, [boards]);
+      const unused = media.items.filter((x) => x.state === 'unused');
+      const list = all ? media.items : unused;
+      const clean = (items) => async () => { setBusy(true); try { await guard(() => boards.cleanMedia(items.map((x) => x.name)))(); } finally { setBusy(false); setAsking(false); } };
+      const where = (x) => (x.state === 'used' ? tf(t, 'mediaUsedBy', { names: x.boards.map((id) => names.get(id) || id).join(t('listSep')) }) : t({ deleted: 'mediaDeleted', fresh: 'mediaFresh', open: 'mediaOpen', unused: 'mediaUnused' }[x.state]));
+      const choice = (on, label) => h('button', { type: 'button', className: 'dic-tab-lib' + (all === on ? ' dic-on' : ''), 'aria-pressed': all === on, onClick: () => setAll(on) }, label);
+      return h(React.Fragment, null,
+        h('div', { className: 'dic-row', style: { padding: '0 12px' } }, choice(false, t('mediaUnusedOnly')), choice(true, t('mediaAll')),
+          h('span', { className: 'dic-meta', style: { marginLeft: 'auto' } }, media.status === 'ready' ? tf(t, 'mediaTotal', { n: media.items.length, size: sizeText(sumOf(media.items)) }) : '')),
+        media.status === 'error' ? h('div', { className: 'dic-err', style: { padding: '0 12px' } }, media.error) : null,
+        h('div', { className: 'dic-lib-list' },
+          media.status === 'loading' ? h('div', { className: 'dic-out-empty' }, t('loading')) : null,
+          media.status === 'ready' && !list.length ? h('div', { className: 'dic-out-empty' }, t(media.items.length ? 'mediaAllUsed' : 'mediaNone')) : null,
+          list.slice(0, MEDIA_ROWS).map((x) => h('div', { key: x.name, className: 'dic-lib-row dic-media-row' },
+            h('a', { className: 'dic-media-thumb', href: x.url, target: '_blank', rel: 'noopener', title: x.name, 'aria-label': x.name }, x.kind === 'image' ? h('img', { src: x.url, alt: '', loading: 'lazy' }) : (ICONS[x.kind] || ICONS.note)(16)),
+            h('div', { className: 'dic-lib-main' },
+              h('div', { className: 'dic-media-where', title: where(x) }, where(x)),
+              h('div', { className: 'dic-meta' }, `${sizeText(x.size)} · ${relTime(x.at, t)}`)),
+            x.state === 'unused' ? h('div', { className: 'dic-lib-actions' }, iconBtn(t('mediaOne'), clean([x]), ICONS.trash(13), { disabled: busy })) : null)),
+          list.length > MEDIA_ROWS ? h('div', { className: 'dic-out-empty' }, tf(t, 'mediaMore', { n: list.length - MEDIA_ROWS })) : null),
+        !unused.length ? null : h('div', { className: 'dic-row dic-media-clean' }, asking
+          ? [h('span', { key: 'a', role: 'alert', style: { flex: '1 1 100%' } }, tf(t, 'mediaCleanAsk', { n: unused.length, size: sizeText(sumOf(unused)) })),
+            h('button', { key: 'b', type: 'button', className: 'dic-ghost dic-danger-text', disabled: busy, onClick: clean(unused) }, t('mediaCleanGo')),
+            h('button', { key: 'c', type: 'button', className: 'dic-ghost', autoFocus: true, disabled: busy, onClick: () => setAsking(false) }, t('cancel'))]
+          : h('button', { type: 'button', className: 'dic-ghost', onClick: () => setAsking(true) }, tf(t, 'mediaClean', { n: unused.length, size: sizeText(sumOf(unused)) }))));
     }
 
     function Library({ t, boards, tabsState, running, onClose }) {
@@ -4460,36 +4544,43 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       const [trashOpen, setTrashOpen] = useState(false);
       const [query, setQuery] = useState('');
       const [error, setError] = useState(null);
+      const [notice, setNotice] = useState(null);
+      const [media, setMedia] = useState(false);
+      const [importing, setImporting] = useState(false);
       const fileRef = useRef(null);
       const q = query.trim().toLowerCase();
       const list = lib.boards.filter((b) => !q || String(b.name).toLowerCase().includes(q))
         .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      const guard = (fn) => async () => { setError(null); try { await fn(); } catch (e) { setError(String(e.message || e)); } };
+      /** Run something and say what came of it. What it resolves to, if it is text, is for the person. */
+      const guard = (fn) => async () => { setError(null); setNotice(null); try { const said = await fn(); if (typeof said === 'string') setNotice(said); } catch (e) { setError(String(e.message || e)); } };
+      const names = new Map(lib.boards.map((b) => [b.id, b.name]));
       return h('div', { className: 'dic-lib', role: 'dialog', 'aria-label': t('library'), onKeyDown: (e) => { if (e.key === 'Escape') onClose(); } },
         h('div', { className: 'dic-lib-head' },
           h('strong', null, t('library')),
           h('span', { className: 'dic-meta' }, tf(t, 'boardCount', { n: lib.boards.length })),
           h('span', { style: { flex: 1 } }),
+          h('button', { type: 'button', className: 'dic-tab-lib' + (media ? ' dic-on' : ''), 'aria-pressed': media, onClick: () => { setMedia(!media); setNotice(null); setError(null); } }, t('media')),
           iconBtn(t('closeLibrary'), onClose, ICON_X(14))),
-        h('input', { className: 'dic-input dic-lib-search', autoFocus: true, placeholder: t('searchBoards'), value: query, onChange: (e) => setQuery(e.target.value) }),
-        h('div', { className: 'dic-row', style: { padding: '0 12px' } },
+        media ? null : h('input', { className: 'dic-input dic-lib-search', autoFocus: true, placeholder: t('searchBoards'), value: query, onChange: (e) => setQuery(e.target.value) }),
+        media ? null : h('div', { className: 'dic-row', style: { padding: '0 12px' } },
           h('button', { type: 'button', className: 'dic-primary', onClick: guard(async () => { await boards.create(); onClose(); }) }, t('newBoard')),
-          h('button', { type: 'button', className: 'dic-ghost', onClick: () => fileRef.current && fileRef.current.click() }, t('importBoard')),
+          h('button', { type: 'button', className: 'dic-ghost', disabled: importing, onClick: () => fileRef.current && fileRef.current.click() }, t(importing ? 'importing' : 'importBoard')),
           h('button', { type: 'button', className: 'dic-ghost', title: lib.dir, onClick: guard(() => boards.reveal()) }, t('revealFolder')),
           h('input', {
-            ref: fileRef, type: 'file', accept: '.json,application/json', style: { display: 'none' },
-            onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) guard(async () => { await boards.importFile(f); onClose(); })(); },
+            ref: fileRef, type: 'file', accept: '.json,.zip,application/json,application/zip', style: { display: 'none' },
+            onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) guard(async () => { setImporting(true); try { const said = await boards.importFile(f); if (!said) onClose(); return said; } finally { setImporting(false); } })(); },
           })),
+        notice ? h('div', { className: 'dic-meta', role: 'status', style: { padding: '0 12px' } }, notice) : null,
         error ? h('div', { className: 'dic-err', style: { padding: '0 12px' } }, error) : null,
         lib.status === 'error' ? h('div', { className: 'dic-err', style: { padding: '0 12px' } }, lib.error) : null,
-        h('div', { className: 'dic-lib-list' },
+        media ? h(MediaPane, { t, boards, names, guard }) : h('div', { className: 'dic-lib-list' },
           lib.status === 'loading' ? h('div', { className: 'dic-out-empty' }, t('loading')) : null,
           lib.status !== 'loading' && !list.length ? h('div', { className: 'dic-out-empty' }, q ? t('noMatches') : t('noBoards')) : null,
           list.map((b) => h(LibraryRow, {
-            key: b.id, board: b, t, boards, running: !!running[b.id], isOpen: tabsState.open.includes(b.id),
+            key: b.id, board: b, t, boards, guard, running: !!running[b.id], isOpen: tabsState.open.includes(b.id),
             onOpen: (id) => { boards.open(id); onClose(); },
           }))),
-        trash.length ? h('div', { className: 'dic-lib-trash' },
+        trash.length && !media ? h('div', { className: 'dic-lib-trash' },
           h('button', { type: 'button', className: 'dic-tab-lib', 'aria-expanded': trashOpen, onClick: () => setTrashOpen(!trashOpen) }, ICONS.trash(13), tf(t, 'trashN', { n: trash.length })),
           trashOpen ? h('div', { className: 'dic-lib-list' }, trash.map((b) => h('div', { key: b.file, className: 'dic-lib-row' },
             h('div', { className: 'dic-lib-main' },

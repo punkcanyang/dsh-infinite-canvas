@@ -6,7 +6,8 @@
  * rerank, upload). Model calls go to an OpenAI-compatible gateway (Magpie by
  * default); generated and uploaded media are stored on disk and served back
  * from /api/infinite-canvas/media/<name>. Films are cut on this machine; see film.js.
- * Canvases are kept as files; see boards.js.
+ * Canvases are kept as files; see boards.js. Packing them with their media, and
+ * clearing out media that no canvas uses, is in media.js.
  *
  * Two rules protect the user's money:
  * - a model reply that cannot be parsed is an error, never a score or a choice;
@@ -24,6 +25,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createFilms } from './film.js'
 import { createBoards, writeAtomic } from './boards.js'
+import { createMedia } from './media.js'
 
 export const inject = ['webServer']
 
@@ -1045,6 +1047,7 @@ export function apply(ctx, config = {}) {
   const boardsDir = config.boardsDir || join(dataDir, 'boards')
   const boards = createBoards({ boardsDir })
   const tell = (res, { status, body }) => sendJson(res, status, body)
+  const media = createMedia({ mediaDir, mediaUrl, newName, sniffExt, MIME, boards, readLedger, run, limit: MAX_UPLOAD, systemTrash: config.trash !== false })
 
   async function revealBoards(res) {
     await fsp.mkdir(boardsDir, { recursive: true })
@@ -1055,6 +1058,7 @@ export function apply(ctx, config = {}) {
 
   const POST_ROUTES = {
     '/boards/reveal': (req, res) => revealBoards(res),
+    '/media/clean': async (req, res, body) => sendJson(res, 200, await media.clean(body.names)),
     '/trash/restore': async (req, res, body) => tell(res, await boards.restore(body)),
     '/text': (req, res, body) => generateText(req, res, body),
     '/decide': (req, res, body, signal) => decide(res, body, signal),
@@ -1090,6 +1094,8 @@ export function apply(ctx, config = {}) {
       const sub = url.pathname.slice(PREFIX.length) || '/'
       const method = req.method || 'GET'
       if ((method === 'GET' || method === 'HEAD') && sub.startsWith('/media/')) return await serveMedia(req, res, decodeURIComponent(sub.slice(7)))
+      if (method === 'GET' && sub === '/media') return sendJson(res, 200, await media.list())
+      if (method === 'GET' && sub.startsWith('/pack/')) return await media.send(res, sub.slice(6))
       if (method === 'GET' && sub === '/models') return sendJson(res, 200, { ...await listModels(), limits })
       if (method === 'GET' && sub.startsWith('/video/')) return await videoStatus(res, decodeURIComponent(sub.slice(7)))
       if (method === 'GET' && sub.startsWith('/video-request/')) return await findVideo(res, decodeURIComponent(sub.slice(15)))
@@ -1105,6 +1111,14 @@ export function apply(ctx, config = {}) {
       if (method === 'POST' && sub === '/upload') {
         if (!sameOrigin(req)) return sendJson(res, 403, { error: 'forbidden' })
         return await untilQuit(gone, () => upload(req, res, gone.signal))
+      }
+      if (method === 'POST' && sub === '/unpack') {
+        if (!sameOrigin(req)) return sendJson(res, 403, { error: 'forbidden' })
+        return await untilQuit(gone, async () => sendJson(res, 200, await media.unpack(req, gone.signal)))
+      }
+      if (method === 'POST' && sub === '/pack') {
+        if (!sameOrigin(req)) return sendJson(res, 403, { error: 'forbidden' })
+        return sendJson(res, 200, await media.pack(await readJson(req, 20 * 1024 * 1024)))
       }
       if (method === 'POST' && Object.hasOwn(POST_ROUTES, sub)) {
         if (!sameOrigin(req)) return sendJson(res, 403, { error: 'forbidden' })

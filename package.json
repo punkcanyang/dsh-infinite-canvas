@@ -24,6 +24,8 @@
     "index.js",
     "film.js",
     "boards.js",
+    "media.js",
+    "archive.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",

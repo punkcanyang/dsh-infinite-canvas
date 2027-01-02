@@ -1,0 +1,138 @@
+// Packing a canvas with its media, unpacking it elsewhere, and clearing out media that nothing uses. No model is called.
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { randomBytes } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { Readable } from 'node:stream'
+import { apply } from '../index.js'
+import { zip } from '../archive.js'
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-media-'))
+const places = []
+/** A computer of its own: the Host half with its own folders. */
+async function computer(name) {
+  const home = path.join(root, name)
+  const dirs = { mediaDir: path.join(home, 'media'), boardsDir: path.join(home, 'boards'), jobsDir: path.join(home, 'jobs') }
+  for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true })
+  let handler
+  apply({ effect: (f) => f(), webServer: { register: (r) => { handler = r.handler } } }, { baseURL: 'http://127.0.0.1:9', trash: false, ...dirs })
+  const server = http.createServer((q, s) => handler(q, s))
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  places.push(server)
+  const url = `http://127.0.0.1:${server.address().port}/api/infinite-canvas`
+  const post = async (p, body, headers) => { const r = await fetch(url + p, { method: 'POST', headers: { 'x-infinite-canvas': '1', ...headers }, body: Buffer.isBuffer(body) ? body : JSON.stringify(body) }); return { status: r.status, ...(await r.json()) } }
+  return {
+    ...dirs, url, post, get: async (p) => (await fetch(url + p)).json(),
+    put: (file, content, hoursOld = 5) => { fs.writeFileSync(path.join(dirs.mediaDir, file), content); const at = Date.now() / 1000 - hoursOld * 3600; fs.utimesSync(path.join(dirs.mediaDir, file), at, at) },
+    files: () => fs.readdirSync(dirs.mediaDir).filter((f) => f !== '.trash').sort(),
+    async packed(body) { const made = await post('/pack', body); const r = await fetch(`${url}/pack/${made.token}`); return { ...made, length: Number(r.headers.get('content-length')), type: r.headers.get('content-disposition'), bytes: Buffer.from(await r.arrayBuffer()) } },
+  }
+}
+let a
+let b
+before(async () => { [a, b] = [await computer('a'), await computer('b')] })
+after(() => { for (const s of places) { s.closeAllConnections(); s.close() } fs.rmSync(root, { recursive: true, force: true }) })
+
+const M = '/api/infinite-canvas/media/'
+const PNG = (n) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, n)])
+const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), randomBytes(300000)])
+const M4A = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), Buffer.alloc(99, 7)]) // says no more about itself than a video does
+const image = (id, ...names) => ({ id, type: 'image', params: {}, outputs: { image: { type: 'image', urls: names.map((n) => M + n) } }, status: 'done', key: `k-${id}` })
+const doc = (...notes) => ({ version: 2, notes, edges: [], view: { x: 0, y: 0, scale: 1 } })
+const pack = async (files) => { const chunks = []; for await (const c of Readable.from(zip(files).bytes())) chunks.push(c); return Buffer.concat(chunks) }
+const canvas = (d, name = 'x') => ({ name: 'canvas.json', text: JSON.stringify({ kind: 'dsh-infinite-canvas', name, doc: d }) })
+
+test('a canvas arrives on another computer with everything it shows', async () => {
+  a.put('a1-00000001.png', PNG(1)); a.put('a2-00000002.png', PNG(2)); a.put('video-j1.mp4', MP4); a.put('s1-00000003.m4a', M4A); a.put('film-x.srt', '1\n00:00:00,000 --> 00:00:01,000\n你好\n'); a.put('other.png', PNG(9))
+  const d = doc({ ...image('i', 'a1-00000001.png', 'a2-00000002.png'), results: [{ value: { type: 'image', urls: [`${M}gone.png`] } }] },
+    { id: 'v', type: 'video', params: {}, outputs: { video: { type: 'video', url: `${M}video-j1.mp4` } } }, { id: 's', type: 'audio', params: { url: `${M}s1-00000003.m4a` } }, { id: 't', type: 'note', text: `see ${M}other.png`, srt: `${M}film-x.srt` })
+  const made = await a.packed({ name: '咖啡 / 店', doc: d })
+  assert.deepEqual([made.files, made.missing, made.length, made.bytes.length], [5, 1, made.size, made.size])
+  assert.match(made.type, /filename\*=UTF-8''%E5%92%96%E5%95%A1%20_%20%E5%BA%97\.canvas\.zip$/)
+  // Any other program can open it.
+  const file = path.join(root, 'made.zip'); fs.writeFileSync(file, made.bytes)
+  const checked = spawnSync('unzip', ['-t', file]); if (!checked.error) assert.equal(checked.status, 0, String(checked.stdout))
+  const got = await b.post('/unpack', made.bytes)
+  assert.deepEqual([got.status, got.name, got.added, got.missing, got.doc], [200, '咖啡 / 店', 5, 1, d])
+  for (const name of b.files()) assert.deepEqual(fs.readFileSync(path.join(b.mediaDir, name)), fs.readFileSync(path.join(a.mediaDir, name)), name)
+  const once = b.files()
+  const again = await b.post('/unpack', made.bytes)
+  assert.deepEqual([again.added, again.doc, b.files()], [0, d, once], 'what is there already is not stored twice')
+})
+
+test('another file of the same name is neither overwritten nor shown in its place', async () => {
+  b.put('same.png', PNG(1))
+  const got = await b.post('/unpack', await pack([canvas(doc(image('i', 'same.png', 'same.png'))), { name: 'media/same.png', text: PNG(5) }]))
+  const [one, two] = got.doc.notes[0].outputs.image.urls
+  assert.ok(one === two && one !== `${M}same.png`)
+  assert.deepEqual([fs.readFileSync(path.join(b.mediaDir, 'same.png')), fs.readFileSync(path.join(b.mediaDir, one.slice(M.length)))], [PNG(1), PNG(5)])
+})
+
+test('a pack made again by hand works: deflated, in a folder, with other files beside', async (t) => {
+  if (spawnSync('zip', ['-v']).error) return t.skip('zip is not installed')
+  const at = path.join(root, 'hand', 'my canvas')
+  fs.mkdirSync(path.join(at, 'media'), { recursive: true })
+  fs.writeFileSync(path.join(at, 'canvas.json'), canvas(doc(image('i', 'hand.png')), 'by hand').text)
+  fs.writeFileSync(path.join(at, 'media', 'hand.png'), PNG(7)); fs.writeFileSync(path.join(at, 'notes.txt'), 'x')
+  spawnSync('zip', ['-9', '-r', '../hand.zip', 'my canvas'], { cwd: path.join(root, 'hand') })
+  const got = await b.post('/unpack', fs.readFileSync(path.join(root, 'hand.zip')))
+  assert.deepEqual([got.name, got.added, got.missing], ['by hand', 1, 0])
+  assert.deepEqual(fs.readFileSync(path.join(b.mediaDir, 'hand.png')), PNG(7))
+})
+
+test('a pack from a stranger brings in media and nothing else', async () => {
+  const before = b.files()
+  const names = ['page.html', '../../evil.png', 'film-0123456789abcdef01234567.json', 'fake.png', 'x.part', 'liar.png']
+  const got = await b.post('/unpack', await pack([canvas(doc(image('i', ...names))), { name: 'media/page.html', text: '<script>' }, { name: '../../evil.png', text: PNG(1) }, { name: 'media/../../evil.png', text: PNG(1) },
+    { name: 'media/film-0123456789abcdef01234567.json', text: '{}' }, { name: 'media/fake.png', text: '<html>' }, { name: 'media/x.part', text: PNG(1) }, { name: 'media/liar.png', text: MP4 }, { name: 'media/unused.png', text: PNG(3) }]))
+  assert.equal(got.status, 200)
+  const added = b.files().filter((f) => !before.includes(f))
+  assert.equal(added.length, 1)
+  assert.match(added[0], /\.mp4$/, 'called what it is')
+  assert.ok(!fs.existsSync(path.join(root, 'evil.png')) && !fs.existsSync(path.join(root, 'b', 'evil.png')))
+})
+
+test('a broken pack is refused and leaves nothing behind', async () => {
+  const before = b.files()
+  const good = await pack([canvas(doc(image('i', 'n1.png', 'n2.png'))), { name: 'media/n1.png', text: PNG(1) }, { name: 'media/n2.png', text: PNG(2) }])
+  const flipped = Buffer.from(good); flipped[good.lastIndexOf(PNG(2)) + 20] ^= 1
+  const bomb = Buffer.from(good); const entry = bomb.lastIndexOf('media/n2.png') - 46; bomb.writeUInt32LE(5, entry + 24)
+  for (const [bytes, what] of [[good.subarray(0, good.length - 30), 'cut off'], [good.subarray(200), 'no start'], [flipped, 'changed'], [bomb, 'size'], [Buffer.from('PK nothing'), 'not a zip'], [await pack([{ name: 'a.txt', text: 'x' }]), 'no canvas'], [await pack([{ name: 'canvas.json', text: '{"notes":' }]), 'damaged canvas']]) {
+    const r = await b.post('/unpack', Buffer.from(bytes))
+    assert.deepEqual([r.status, r.code], [400, 'bad-pack'], what)
+  }
+  assert.deepEqual(b.files(), before)
+  assert.equal((await fetch(`${b.url}/unpack`, { method: 'POST', body: good })).status, 403)
+  assert.equal((await fetch(`${b.url}/pack/nope`)).status, 404)
+})
+
+test('only what nothing uses can be cleared out', async () => {
+  const c = await computer('c')
+  const film = 'film-0123456789abcdef01234567'
+  for (const name of ['used.png', 'old-result.png', 'deleted.png', 'idle.png', 'idle2.mp4', 'video-job_1.mp4', 'video-job2.mp4', `${film}.mp4`, `${film}-aaaaaaaaaaaa.srt`, `${film}-bbbbbbbbbbbb.srt`, `${film}.json`, 'film-ffffffffffffffffffffffff.mp4', 'film-ffffffffffffffffffffffff.json', 'notes.txt']) c.put(name, PNG(1))
+  c.put('new.png', PNG(1), 0)
+  fs.writeFileSync(path.join(c.jobsDir, 'request-22.json'), '{"id":"job2"}')
+  await c.post('/boards/b1', { name: 'B1', doc: doc({ ...image('i', 'used.png'), results: [{ value: { urls: [`${M}old-result.png`] } }] }, { id: 'f', type: 'film', outputs: { srt: { url: `${M}${film}-aaaaaaaaaaaa.srt` } } },
+    { id: 'v', type: 'video', job: { rid: 'request-11', id: 'job/1' } }, { id: 'v2', type: 'video', job: { rid: 'request-22' } }) })
+  await c.post('/boards/b2', { name: 'B2', doc: doc(image('i', 'deleted.png')) }); await c.post('/boards/b2/delete', {})
+  const state = Object.fromEntries((await c.get('/media')).items.map((x) => [x.name, x.state]))
+  assert.deepEqual(state, { 'used.png': 'used', 'old-result.png': 'used', 'deleted.png': 'deleted', 'idle.png': 'unused', 'idle2.mp4': 'unused', 'video-job_1.mp4': 'used', 'video-job2.mp4': 'used', [`${film}.mp4`]: 'used', 'film-ffffffffffffffffffffffff.mp4': 'unused', 'new.png': 'fresh' })
+  const r = await c.post('/media/clean', { names: [...Object.keys(state), '../boards/b1.json', 'notes.txt'] })
+  assert.deepEqual([r.moved.sort(), r.folder], [['film-ffffffffffffffffffffffff.mp4', 'idle.png', 'idle2.mp4'], path.join(c.mediaDir, '.trash')])
+  assert.deepEqual(fs.readdirSync(path.join(c.mediaDir, '.trash')).sort(), ['film-ffffffffffffffffffffffff.json', 'film-ffffffffffffffffffffffff.mp4', 'idle.png', 'idle2.mp4'])
+  assert.ok(['used.png', 'deleted.png', 'new.png', 'notes.txt', `${film}.json`].every((f) => c.files().includes(f)))
+  // Used again by the time it is asked for.
+  c.put('late.png', PNG(1)); await c.post('/boards/b3', { doc: doc(image('i', 'late.png')) })
+  assert.deepEqual((await c.post('/media/clean', { names: ['late.png'] })).moved, [])
+  // When a canvas cannot be read nobody knows what it uses. A damaged one still says so itself.
+  c.put('hurt.png', PNG(1)); fs.writeFileSync(path.join(c.boardsDir, 'hurt.json'), `{"notes":[{"url":"${M}hurt.png`)
+  assert.deepEqual((await c.post('/media/clean', { names: ['hurt.png'] })).moved, [])
+  c.put('idle3.png', PNG(1)); fs.chmodSync(path.join(c.boardsDir, 'hurt.json'), 0)
+  const blind = await c.post('/media/clean', { names: ['idle3.png'] })
+  fs.chmodSync(path.join(c.boardsDir, 'hurt.json'), 0o644)
+  if (process.getuid && process.getuid() !== 0) assert.ok(blind.status >= 500 && c.files().includes('idle3.png'))
+})
