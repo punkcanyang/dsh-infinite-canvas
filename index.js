@@ -868,13 +868,14 @@ export function apply(ctx, config = {}) {
   async function probeVideo(file, signal, still) {
     const out = await run(ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', ...(still ? ['-show_frames'] : []), file], signal)
     const j = JSON.parse(String(out))
-    const v = (j.streams || []).find((s) => s.codec_type === 'video') || {}
+    const v = (j.streams || []).find((s) => s.codec_type === 'video' && !(s.disposition && s.disposition.attached_pic && !still)) || {}
     const fps = (() => { const [a, b] = String(v.avg_frame_rate || '0/1').split('/').map(Number); return b ? a / b : 0 })()
     // For a picture the note is on its only frame, for a video on the stream.
     const notes = [v, ...(still ? j.frames || [] : [])].flatMap((x) => [...(x.side_data_list || []).map((d) => d.rotation), x.tags && x.tags.rotate])
     const turned = notes.some((angle) => Math.abs(Number(angle) || 0) % 180 === 90)
     return {
-      duration: Number((j.format && j.format.duration) || v.duration || 0),
+      // What a browser records does not say how long it is.
+      duration: Number((j.format && j.format.duration) || v.duration || 0) || (still || v.index == null ? 0 : (await films.probe(file, signal)).seconds),
       width: (turned ? v.height : v.width) || 0,
       height: (turned ? v.width : v.height) || 0,
       fps: Math.round(fps * 100) / 100,

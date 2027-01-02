@@ -38,6 +38,7 @@ window.__ModuleLoader__.load({
     const VIDEO_SIZES = ['auto', '1280x720', '720x1280'];
     const VIDEO_SECONDS = ['auto', '4', '6', '8', '10'];
     const RATIOS = ['any', '16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3'];
+    const FILM_RATIOS = ['auto', ...RATIOS.slice(1)];
     const CONDITION_OPS = ['contains', 'not_contains', 'equals', 'not_equals', 'regex', 'gt', 'gte', 'lt', 'lte', 'len_gt', 'empty', 'not_empty'];
     const PREFERRED = {
       text: ['deepseek/deepseek-flash', 'auto/deepseek-v4-flash'],
@@ -70,6 +71,10 @@ window.__ModuleLoader__.load({
       'input.audio': {
         group: 'input', color: TYPE_COLORS.audio, icon: 'audio', size: [300, 250], source: true,
         inputs: [], outputs: [{ id: 'audio', type: 'audio' }], params: [{ key: 'url', kind: 'upload', accept: 'audio/*', media: 'audio', record: true }],
+      },
+      'input.video': {
+        group: 'input', color: TYPE_COLORS.video, icon: 'video', size: [320, 320], source: true,
+        inputs: [], outputs: [{ id: 'video', type: 'video' }], params: [{ key: 'url', kind: 'upload', accept: 'video/*', media: 'video' }],
       },
       llm: {
         group: 'generate', color: TYPE_COLORS.text, icon: 'text', size: [340, 470],
@@ -155,6 +160,26 @@ window.__ModuleLoader__.load({
           ...P.redo,
         ],
       },
+      // `sort`: what is linked to this input is used in an order a person can change.
+      compose: {
+        group: 'edit', color: '#0d9488', icon: 'film', size: [380, 660],
+        inputs: [{ id: 'video', type: 'video', multi: true, gate: true, sort: true }, { id: 'voice', type: 'audio', multi: true, sort: true }, { id: 'music', type: 'audio' }, { id: 'subtitle', type: 'text', multi: true, sort: true }],
+        outputs: [{ id: 'video', type: 'video' }, { id: 'srt', type: 'text' }],
+        params: [
+          { key: 'transition', kind: 'select', options: ['cut', 'fade'], named: ['cut', 'fade'] },
+          { key: 'fade', kind: 'number', min: 0.1, max: 3, step: 0.1, blank: 0.5, show: (p) => p.transition === 'fade' },
+          { key: 'ratio', kind: 'select', options: FILM_RATIOS, named: ['auto'] },
+          { key: 'fit', kind: 'select', options: ['pad', 'crop'], named: ['pad', 'crop'] },
+          { key: 'longVoice', kind: 'select', options: ['freeze', 'speed', 'trim'], named: ['freeze', 'speed', 'trim'] },
+          { key: 'clipVolume', kind: 'number', min: 0, max: 400, step: 10, blank: 100 },
+          { key: 'musicVolume', kind: 'number', min: 0, max: 400, step: 10, blank: 100 },
+        ],
+      },
+      frame: {
+        group: 'edit', color: TYPE_COLORS.image, icon: 'frame', size: [300, 330],
+        inputs: [{ id: 'video', type: 'video', gate: true }], outputs: [{ id: 'image', type: 'image' }],
+        params: [{ key: 'at', kind: 'select', options: ['last', 'first', 'time'], named: ['last', 'first', 'time'] }, { key: 'moment', kind: 'number', min: 0, step: 0.1, blank: 0, show: (p) => p.at === 'time' }],
+      },
       template: {
         group: 'logic', color: '#0f766e', icon: 'template', size: [300, 320],
         inputs: [{ id: 'a', type: 'text', multi: true }, { id: 'b', type: 'text', multi: true }, { id: 'c', type: 'text', multi: true }],
@@ -163,9 +188,10 @@ window.__ModuleLoader__.load({
       },
     };
     const GROUPS = [
-      ['input', ['note', 'input.image', 'input.audio']],
+      ['input', ['note', 'input.image', 'input.audio', 'input.video']],
       ['generate', ['llm', 'image', 'video', 'speech']],
       ['understand', ['stt', 'embed', 'rerank', 'review', 'review.image']],
+      ['edit', ['compose', 'frame']],
       ['logic', ['decision', 'condition', 'template']],
     ];
     const QUIET = -40; // mean dB below which a video is hard to hear
@@ -186,6 +212,8 @@ window.__ModuleLoader__.load({
       speech: { rate: 200 },
       image: { size: 'auto' },
       video: { seconds: 'auto', size: 'auto' },
+      compose: { transition: 'cut', ratio: 'auto', fit: 'pad', longVoice: 'freeze', clipVolume: 100, musicVolume: 100 },
+      frame: { at: 'last' },
     };
 
     const typeOf = (n) => n.type || 'note';
@@ -205,7 +233,7 @@ window.__ModuleLoader__.load({
     const DICTS = {
       zh: {
         panel: '无限画布',
-        'group.input': '输入', 'group.generate': '生成', 'group.understand': '理解', 'group.logic': '逻辑',
+        'group.input': '输入', 'group.generate': '生成', 'group.understand': '理解', 'group.edit': '剪辑', 'group.logic': '逻辑',
         'mod.note': '便签 / 文本', 'mod.input.image': '图片素材', 'mod.input.audio': '音频素材',
         'mod.llm': '文本生成', 'mod.image': '图片生成', 'mod.video': '视频生成', 'mod.speech': '语音合成',
         'mod.stt': '语音转写', 'mod.embed': '向量嵌入', 'mod.rerank': '重排序',
@@ -249,6 +277,19 @@ window.__ModuleLoader__.load({
         emptyOutput: '运行后结果会显示在这里',
         'mod.review': '影片审核', 'desc.review': '抽帧给模型按标准打分，分通过 / 不通过',
         'mod.review.image': '图片审核', 'desc.review.image': '按标准给图片打分，多张时选出最好的一张',
+        'mod.input.video': '视频素材', 'mod.compose': '成片合成', 'mod.frame': '取画面',
+        'desc.input.video': '上传现有视频，输出 video', 'desc.compose': '把视频、旁白、配乐和字幕剪成一支片子', 'desc.frame': '取出首帧、末帧或某一秒的画面',
+        'port.voice': '旁白', 'port.music': '配乐', 'port.subtitle': '字幕文字', 'port.srt': 'SRT 字幕',
+        'param.transition': '转场', 'param.fade': '叠化时长（秒）', 'param.fit': '比例不同时', 'param.longVoice': '旁白比画面长时',
+        'param.clipVolume': '视频原声音量（%）', 'param.musicVolume': '配乐音量（%）', 'param.at': '取哪一帧', 'param.moment': '第几秒',
+        'opt.transition.cut': '硬切', 'opt.transition.fade': '叠化', 'opt.ratio.auto': '跟第一段', 'opt.fit.pad': '补黑边', 'opt.fit.crop': '裁切填满',
+        'opt.longVoice.freeze': '停在最后一帧', 'opt.longVoice.speed': '加快旁白', 'opt.longVoice.trim': '切掉多出的旁白',
+        'opt.at.last': '末帧', 'opt.at.first': '首帧', 'opt.at.time': '指定秒数',
+        'sort.video': '视频顺序', 'sort.voice': '旁白顺序', 'sort.subtitle': '字幕顺序', dragToSort: '拖动排序', moveUp: '上移', moveDown: '下移',
+        composing: '合成中 {p}%', clipsN: '{n} 段', secondsN: '{n} 秒', filmQuiet: '声音太轻，没有放大，以免放大噪声', filmHeld: '旁白比画面长，最后一帧多停 {n} 秒', filmTempo: '旁白加快到 {n} 倍', filmCut: '旁白多出的 {n} 秒已切掉',
+        downloadFilm: '下载影片', downloadSrt: '下载字幕',
+        'err.no-ffmpeg': '找不到 ffmpeg。剪辑在本机进行，请先安装 ffmpeg', 'err.file-gone': '用到的文件已经不在这台电脑上。请重新运行生成它的节点，或重新上传', 'err.no-picture': '有一个文件里没有画面', 'err.no-sound': '有一段旁白或配乐里没有声音',
+        'err.too-late': '这支视频只有 {seconds} 秒', 'err.too-large': '文件太大，上限 4 GB', 'err.unsupported': '不支持这种文件', filmLost: '合成中断，请再运行一次',
         'port.pass': '通过', 'port.fail': '不通过', 'port.report': '审核报告', 'port.brief': '原始需求',
         'param.frames': '抽帧数量', 'param.passScore': '通过分数（0–100）', 'param.criteria': '评分标准（每行一条，| 权重，! 开头为必过项）',
         'param.audioCheck': '检查声音（自动转写语音）', 'param.audioModel': '转写模型', 'port.transcript': '逐字稿',
@@ -290,7 +331,7 @@ window.__ModuleLoader__.load({
       },
       en: {
         panel: 'Infinite canvas',
-        'group.input': 'Input', 'group.generate': 'Generate', 'group.understand': 'Understand', 'group.logic': 'Logic',
+        'group.input': 'Input', 'group.generate': 'Generate', 'group.understand': 'Understand', 'group.edit': 'Edit', 'group.logic': 'Logic',
         'mod.note': 'Note / text', 'mod.input.image': 'Image asset', 'mod.input.audio': 'Audio asset',
         'mod.llm': 'Text generation', 'mod.image': 'Image generation', 'mod.video': 'Video generation', 'mod.speech': 'Speech synthesis',
         'mod.stt': 'Transcription', 'mod.embed': 'Embedding', 'mod.rerank': 'Rerank',
@@ -334,6 +375,19 @@ window.__ModuleLoader__.load({
         emptyOutput: 'Results appear here after a run',
         'mod.review': 'Video review', 'desc.review': 'Score sampled frames against criteria, pass / fail',
         'mod.review.image': 'Image review', 'desc.review.image': 'Score pictures against criteria and pick the best',
+        'mod.input.video': 'Video asset', 'mod.compose': 'Film', 'mod.frame': 'Grab frame',
+        'desc.input.video': 'Upload a video', 'desc.compose': 'Cut videos, narration, music and subtitles into a film', 'desc.frame': 'The first, the last or any other frame',
+        'port.voice': 'Narration', 'port.music': 'Music', 'port.subtitle': 'Subtitles', 'port.srt': 'SRT subtitles',
+        'param.transition': 'Transition', 'param.fade': 'Dissolve length (s)', 'param.fit': 'Other shapes', 'param.longVoice': 'Narration too long',
+        'param.clipVolume': 'Clip sound (%)', 'param.musicVolume': 'Music volume (%)', 'param.at': 'Frame', 'param.moment': 'At second',
+        'opt.transition.cut': 'Cut', 'opt.transition.fade': 'Dissolve', 'opt.ratio.auto': 'As the first clip', 'opt.fit.pad': 'Black bars', 'opt.fit.crop': 'Crop to fill',
+        'opt.longVoice.freeze': 'Hold the last frame', 'opt.longVoice.speed': 'Speed up the voice', 'opt.longVoice.trim': 'Cut off the rest',
+        'opt.at.last': 'Last', 'opt.at.first': 'First', 'opt.at.time': 'At a given second',
+        'sort.video': 'Order of the videos', 'sort.voice': 'Order of the narration', 'sort.subtitle': 'Order of the subtitles', dragToSort: 'Drag to reorder', moveUp: 'Move up', moveDown: 'Move down',
+        composing: 'Cutting {p}%', clipsN: 'clips: {n}', secondsN: '{n} s', filmQuiet: 'The sound is very quiet and was left as it is, so as not to amplify noise', filmHeld: 'The narration is longer, so the last frame is held for {n} s', filmTempo: 'Narration sped up {n} times', filmCut: '{n} s of narration were cut off',
+        downloadFilm: 'Download film', downloadSrt: 'Download subtitles',
+        'err.no-ffmpeg': 'ffmpeg was not found. Films are cut on this computer, so please install ffmpeg first', 'err.file-gone': 'A file used here is no longer on this computer. Run the node that made it again, or upload it once more', 'err.no-picture': 'One of the files has no picture', 'err.no-sound': 'One of the narrations or the music has no sound',
+        'err.too-late': 'This video is only {seconds} s long', 'err.too-large': 'The file is too large. The limit is 4 GB', 'err.unsupported': 'This kind of file is not supported', filmLost: 'The film was not finished. Please run it again',
         'port.pass': 'Pass', 'port.fail': 'Fail', 'port.report': 'Report', 'port.brief': 'Brief',
         'param.frames': 'Frames to sample', 'param.passScore': 'Pass score (0–100)', 'param.criteria': 'Criteria (one per line, | weight, leading ! = must pass)',
         'param.audioCheck': 'Check sound (auto-transcribe speech)', 'param.audioModel': 'Transcription model', 'port.transcript': 'Transcript',
@@ -513,6 +567,17 @@ window.__ModuleLoader__.load({
       'review.image': (p, v) => ({
         model: p.model, images: [...new Set(urlsOf(v.image))], passScore: p.passScore ?? 70, criteria: parseCriteria(p.criteria), brief: textOf(v.brief), want: wanted(p, false),
       }),
+      // Only what makes a difference, so that changing a setting that has no effect does not ask for the film again.
+      compose: (p, v) => {
+        const [clips, voices, music] = ['video', 'voice', 'music'].map((k) => (v[k] || []).map((x) => x.url).filter(Boolean));
+        const fade = clips.length > 1 && p.transition === 'fade';
+        return {
+          clips, voices, music: music[0], subtitles: (v.subtitle || []).map(toText).filter((x) => x.trim()),
+          transition: fade ? 'fade' : 'cut', fade: fade ? p.fade ?? 0.5 : undefined, ratio: p.ratio || 'auto', fit: p.fit || 'pad',
+          longVoice: voices.length ? p.longVoice || 'freeze' : undefined, clipVolume: p.clipVolume ?? 100, musicVolume: music.length ? p.musicVolume ?? 100 : undefined,
+        };
+      },
+      frame: (p, v) => ({ video: ((v.video || [])[0] || {}).url, at: p.at || 'last', seconds: p.at === 'time' ? p.moment ?? 0 : undefined }),
       condition: (p, v) => ({ value: (v.value || [])[0], op: p.op || 'contains', operand: String(p.operand == null ? '' : p.operand) }),
       template: (p, v) => ({ template: p.template == null ? null : String(p.template), a: textOf(v.a), b: textOf(v.b), c: textOf(v.c) }),
     };
@@ -524,7 +589,8 @@ window.__ModuleLoader__.load({
       if (!modOf(node).source) return node.status === 'skipped' ? SKIP : (node.outputs || {})[port];
       const url = (node.params || {}).url;
       if (!url) return undefined;
-      return typeOf(node) === 'input.image' ? { type: 'image', urls: [url] } : { type: 'audio', url };
+      const { type } = outputsOf(node)[0];
+      return type === 'image' ? { type, urls: [url] } : { type, url };
     }
 
     /** Per node: its input values, whether every branch into a gated port was skipped, and the fingerprint of what it would send now. */
@@ -712,7 +778,7 @@ window.__ModuleLoader__.load({
     };
 
     /** How many requests of each kind may run at once, across every open canvas. The Host may override these. */
-    const LIMITS = { text: 4, image: 2, video: 1 };
+    const LIMITS = { text: 4, image: 2, video: 1, render: 1 };
     const gates = {};
     function setLimits(next) {
       for (const kind of Object.keys(LIMITS)) if (next && next[kind] >= 1) LIMITS[kind] = Math.floor(next[kind]);
@@ -998,6 +1064,16 @@ window.__ModuleLoader__.load({
       return { edges: [...edges, { id: uid(), from, fromPort, to, toPort }] };
     }
 
+    /** The links into one input, in the order they are used, and the same links with one moved to another place. */
+    const linksInto = (d, id, port) => d.edges.filter((e) => e.to === id && e.toPort === port);
+    function reordered(d, id, port, from, to) {
+      const mine = linksInto(d, id, port);
+      if (from === to || !mine[from] || !mine[to]) return d.edges;
+      const next = mine.slice();
+      next.splice(to, 0, ...next.splice(from, 1));
+      return d.edges.map((e) => (mine.includes(e) ? next.shift() : e));
+    }
+
     const CLIP_KIND = 'dsh-infinite-canvas/nodes';
     /** Nodes as they go on the clipboard: what a person put into them and the links between them, no results. */
     function copyNodes(d, ids) {
@@ -1254,6 +1330,18 @@ window.__ModuleLoader__.load({
 .dic-bad .dic-crit-score{background:#dc2626}
 .dic-unrated .dic-crit-score{background:#64748b}
 .dic-choice{display:inline-flex;align-items:center;gap:6px;margin:8px 8px 0;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600;color:#fff}
+.dic-preview video{width:100%;max-height:220px;display:block;border-radius:8px;background:#000}
+.dic-order{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px}
+.dic-order li{display:flex;align-items:center;gap:6px;min-height:30px;padding:2px 4px 2px 2px;border:1px solid var(--dsw-alias-border-l1);border-radius:7px;background:var(--dsw-alias-bg-base);font-size:12px}
+.dic-order li.dic-held{border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-layer-2)}
+.dic-grip{display:inline-flex;align-self:stretch;align-items:center;padding:0 3px;color:var(--dsw-alias-label-secondary);cursor:grab;touch-action:none}
+.dic-held .dic-grip{cursor:grabbing}
+.dic-order-n{min-width:12px;text-align:center;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}
+.dic-order video{width:40px;height:26px;object-fit:cover;border-radius:4px;background:#000;pointer-events:none}
+.dic-order-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dic-order .dic-icon-btn:disabled{opacity:.3;cursor:default}
+.dic-film{display:flex;flex-direction:column;gap:4px}
+a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizing:border-box}
 .dic-preview img{max-width:100%;max-height:180px;display:block;margin:0 auto;border-radius:6px}
 .dic-toolbar{position:absolute;top:12px;left:12px;z-index:10;display:flex;gap:4px;align-items:center;padding:4px;border-radius:10px;
   background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);box-shadow:0 2px 10px rgba(0,0,0,.08)}
@@ -1308,6 +1396,10 @@ window.__ModuleLoader__.load({
       reviewImage: (s) => svgIcon(s, [h('rect', { key: 'a', x: 3, y: 4, width: 18, height: 16, rx: 2 }), h('path', { key: 'b', d: 'M8 12l3 3 5-6' })]),
       review: (s) => svgIcon(s, [h('rect', { key: 'a', x: 3, y: 5, width: 13, height: 12, rx: 2 }), h('path', { key: 'b', d: 'M16 9l5-3v10l-5-3' }), h('path', { key: 'c', d: 'M6.5 11l2 2 4-4' })]),
       template: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M8 4H6a2 2 0 0 0-2 2v4l-2 2 2 2v4a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v4l2 2-2 2v4a2 2 0 0 1-2 2h-2' })]),
+      film: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M4 10h16v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z' }), h('path', { key: 'b', d: 'M4 10l-.6-3.2 15.7-3 .6 3.2zM8.5 5.9l2.2 3M13.5 4.9l2.2 3' })]),
+      frame: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3' }), h('circle', { key: 'b', cx: 12, cy: 12, r: 3 })]),
+      grip: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M9 6v.01M15 6v.01M9 12v.01M15 12v.01M9 18v.01M15 18v.01', strokeWidth: 2.6 })]),
+      up: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M7 14l5-5 5 5' })]),
       play: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M7 5l12 7-12 7z', fill: 'currentColor' })]),
       again: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M19 12a7 7 0 1 1-2.2-5.1' }), h('path', { key: 'b', d: 'M19.5 3.5v4.2h-4.2' })]),
       undo: (s) => svgIcon(s, [h('path', { key: 'a', d: 'M8 5L4 9l4 4' }), h('path', { key: 'b', d: 'M4 9h10a5.5 5.5 0 0 1 0 11H9' })]),
@@ -1333,7 +1425,7 @@ window.__ModuleLoader__.load({
 
     // ------------------------------------------------------------ engine
 
-    function createEngine(store, modelStore, toastStore, t, { persist = async () => {} } = {}) {
+    function createEngine(store, modelStore, toastStore, t, { persist = async () => {}, boardName = () => '' } = {}) {
       const prefs = readJSON(PREFS_KEY) || {};
       let current = null;
       const runState = createStore(() => ({ running: false }));
@@ -1401,14 +1493,19 @@ window.__ModuleLoader__.load({
       }
       const postJson = async (path, body, signal) => (await post(path, body, signal)).json();
 
-      async function uploadFile(blob, name) {
-        const data = await new Promise((resolve, reject) => {
-          const fr = new FileReader();
-          fr.onload = () => resolve(String(fr.result));
-          fr.onerror = () => reject(fr.error);
-          fr.readAsDataURL(blob);
-        });
-        return postJson('/upload', { name, mime: blob.type, data });
+      /** What the Host says went wrong, in the language of the page where there are words for it. */
+      const worded = (e) => {
+        const key = `err.${e && e.code}`;
+        return e && e.code && t(key) !== key ? Object.assign(new Error(tf(t, key, e.data || {})), { code: e.code }) : e;
+      };
+      /** The file itself is sent, not a text made from it, so a large video takes no memory here or in the Host. */
+      async function uploadFile(blob) {
+        try {
+          const res = await fetch(API + '/upload', { method: 'POST', headers: { 'content-type': blob.type || 'application/octet-stream', 'x-infinite-canvas': '1' }, body: blob });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw Object.assign(new Error(data.error || `${res.status}`), { code: data.code, data });
+          return data;
+        } catch (e) { throw worded(e); }
       }
 
       /** A node's parameters with every visible model field filled in, so a later change of default model does not touch it. */
@@ -1797,6 +1894,40 @@ window.__ModuleLoader__.load({
       const RUNNERS = {
         'input.image': () => { throw new Error(t('needUpload')); }, // only run while nothing has been uploaded
         'input.audio': () => { throw new Error(t('needUpload')); },
+        'input.video': () => { throw new Error(t('needUpload')); },
+
+        /** The answer comes as lines of JSON: how far it is, and at the end the film. */
+        async compose({ req, signal, progress, slot }) {
+          if (!req.clips.length) throw new Error(t('needVideo'));
+          const { srt, srtUrl, ...film } = await slot('render', async () => {
+            progress(tf(t, 'composing', { p: 0 }));
+            const reader = (await post('/compose', req, signal)).body.getReader();
+            const dec = new TextDecoder();
+            let buf = '';
+            for (;;) {
+              const { done, value } = await reader.read();
+              buf += done ? dec.decode() + '\n' : dec.decode(value, { stream: true });
+              const rows = buf.split('\n');
+              buf = rows.pop();
+              for (const row of rows) {
+                if (!row.trim()) continue;
+                const j = JSON.parse(row);
+                if (j.film) return j.film;
+                if (j.error) throw Object.assign(new Error(j.error), { code: j.code, data: j });
+                if (j.progress != null) progress(tf(t, 'composing', { p: j.progress }));
+              }
+              if (done) throw new Error(t('filmLost'));
+            }
+          }).catch((e) => { throw worded(e); });
+          const { url, ...facts } = film;
+          return { video: { type: 'video', url }, srt: srt ? { type: 'text', text: srt } : SKIP, __film: { type: 'meta', ...facts, clips: req.clips.length, url: srtUrl || undefined } };
+        },
+
+        async frame({ req, signal }) {
+          if (!req.video) throw new Error(t('needVideo'));
+          const j = await postJson('/frame', req, signal).catch((e) => { throw worded(e); });
+          return { image: { type: 'image', urls: [j.url] } };
+        },
 
         async llm({ req, signal, partial, slot }) {
           if (!req.prompt) throw new Error(t('needPrompt'));
@@ -2311,6 +2442,9 @@ window.__ModuleLoader__.load({
         return true;
       }
 
+      /** Use what is linked to an input in another order. With a `group`, part of the same step as the move before it. */
+      const moveLink = (id, port, from, to, group) => history.edit((d) => ({ ...d, edges: reordered(d, id, port, from, to) }), group);
+
       /** Undo or redo one step. Returns which nodes it concerned, or null when there was nothing to do. */
       function travel(go, only) {
         const made = go(only);
@@ -2347,7 +2481,7 @@ window.__ModuleLoader__.load({
       }
 
       return {
-        update, edit, setParams, history, undo: (only) => travel(history.undo, only), redo: (only) => travel(history.redo, only), loadModels, defaultModel, rememberModel, listFor, uploadFile, runAll, runChanged, runNode, askAll, askChanged, askNode, askAgain, answer, confirm, stop, dispose, connect, toast,
+        update, edit, setParams, history, undo: (only) => travel(history.undo, only), redo: (only) => travel(history.redo, only), loadModels, defaultModel, rememberModel, listFor, uploadFile, moveLink, boardName, runAll, runChanged, runNode, askAll, askChanged, askNode, askAgain, answer, confirm, stop, dispose, connect, toast,
         resumeJob, stopWaiting, discardJob, resolveReview, resolveDecision, pickVersion, costOf,
         runState, recover, isRunning: () => !!current,
       };
@@ -2425,7 +2559,7 @@ window.__ModuleLoader__.load({
         setBusy(true);
         setError(null);
         try {
-          const j = await engine.uploadFile(blob, name);
+          const j = await engine.uploadFile(blob);
           engine.setParams(node.id, { url: j.url, name });
           engine.update(node.id, { status: 'idle', outputs: {}, error: null });
         } catch (e) { setError(String(e.message || e)); } finally { setBusy(false); }
@@ -2458,7 +2592,8 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'dic-field' },
         p.url ? h('div', { className: 'dic-preview' },
-          spec.media === 'image' ? h('img', { src: p.url, alt: p.name || '', draggable: false }) : h('audio', { src: p.url, controls: true, preload: 'metadata' })) : null,
+          spec.media === 'image' ? h('img', { src: p.url, alt: p.name || '', draggable: false })
+            : spec.media === 'video' ? h('video', { src: p.url, controls: true, playsInline: true, preload: 'metadata' }) : h('audio', { src: p.url, controls: true, preload: 'metadata' })) : null,
         h('div', { className: 'dic-row' },
           h('input', { ref: fileRef, type: 'file', accept: spec.accept, style: { display: 'none' }, onChange: onFile }),
           h('button', { type: 'button', className: 'dic-ghost', disabled: busy || recording, onClick: () => fileRef.current && fileRef.current.click() }, busy ? t('uploading') : (p.url ? t('replace') : t('upload'))),
@@ -2478,7 +2613,7 @@ window.__ModuleLoader__.load({
         case 'voice': return h(VoiceField, { node, models, engine, t });
         case 'upload': return h(UploadField, { spec, node, engine, t });
         case 'select': {
-          const optLabel = (o) => (spec.key === 'op' ? t('op.' + o) : (o === 'auto' || o === 'any' || o === 'chat' || o === 'asr') ? t('opt.' + o) : o);
+          const optLabel = (o) => (spec.named && spec.named.includes(o) ? t(`opt.${spec.key}.${o}`) : spec.key === 'op' ? t('op.' + o) : (o === 'auto' || o === 'any' || o === 'chat' || o === 'asr') ? t('opt.' + o) : o);
           return h('div', { className: 'dic-field dic-inline' },
             h('span', { className: 'dic-label' }, label),
             h('select', {
@@ -2493,7 +2628,7 @@ window.__ModuleLoader__.load({
         case 'number':
           return h('div', { className: 'dic-field dic-inline' },
             h('span', { className: 'dic-label' }, label),
-            h('input', { className: 'dic-input', type: 'number', min: spec.min, max: spec.max, step: spec.step, placeholder: spec.off ? t('off') : undefined, value: p[spec.key] == null ? '' : p[spec.key], onChange: (e) => set(e.target.value === '' ? undefined : Number(e.target.value)), onKeyDown: stop }));
+            h('input', { className: 'dic-input', type: 'number', min: spec.min, max: spec.max, step: spec.step, placeholder: spec.off ? t('off') : spec.blank == null ? undefined : String(spec.blank), value: p[spec.key] == null ? '' : p[spec.key], onChange: (e) => set(e.target.value === '' ? undefined : Number(e.target.value)), onKeyDown: stop }));
         case 'text':
           return h('div', { className: 'dic-field dic-inline' },
             h('span', { className: 'dic-label' }, label),
@@ -2673,6 +2808,67 @@ window.__ModuleLoader__.load({
       }));
     }
 
+    /** What is linked to an input, in the order it is used. Dragging a row by its handle, or the arrows, changes the order. */
+    function LinkOrder({ node, port, links, engine, t }) {
+      const listRef = useRef(null);
+      const [held, setHeld] = useState(null); // the link being dragged
+      const now = useRef(links);
+      now.current = links;
+      const grab = (e, id) => { if (e.button === 0) { e.preventDefault(); setHeld({ id, group: {} }); } }; // one drag is one step to undo
+      useEffect(() => {
+        if (!held) return undefined;
+        const drag = (e) => {
+          const from = now.current.findIndex((l) => l.e.id === held.id);
+          if (from < 0 || !listRef.current) return;
+          // Past the middle of a neighbour, the row takes its place.
+          const middles = [...listRef.current.children].map((el) => { const box = el.getBoundingClientRect(); return box.top + box.height / 2; });
+          let to = from;
+          while (to > 0 && e.clientY < middles[to - 1]) to -= 1;
+          if (to === from) while (to < middles.length - 1 && e.clientY > middles[to + 1]) to += 1;
+          if (to !== from) engine.moveLink(node.id, port.id, from, to, held.group);
+        };
+        const drop = () => setHeld(null);
+        const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); engine.history.cancel(held.group); drop(); } };
+        // On the window, because a row that changes places is taken out of the page for a moment.
+        const on = [['pointermove', drag], ['pointerup', drop], ['pointercancel', drop], ['blur', drop], ['keydown', key, true]];
+        on.forEach((x) => window.addEventListener(...x));
+        return () => on.forEach((x) => window.removeEventListener(...x));
+      }, [held]);
+      const move = (e, from, to) => {
+        const row = e.currentTarget.closest('li');
+        const list = listRef.current;
+        const way = to < from ? 0 : 1;
+        engine.moveLink(node.id, port.id, from, to);
+        // The focus stays on the row that moved, on an arrow that still works.
+        if (row && list) setTimeout(() => { const at = list.children[to]; const pair = at ? [...at.querySelectorAll('.dic-icon-btn')] : []; const next = pair[way] && !pair[way].disabled ? pair[way] : pair[1 - way]; if (next) next.focus(); }, 0);
+      };
+      return h('div', { className: 'dic-field' },
+        h('span', { className: 'dic-label' }, t('sort.' + port.id)),
+        h('ol', { className: 'dic-order', ref: listRef }, links.map(({ e, up, value }, i) => {
+          const name = (up.params || {}).name || (value && value.type === 'text' ? value.text.trim().split('\n')[0] : '') || (typeOf(up) === 'note' ? '' : String((up.params || {}).prompt || (up.params || {}).text || '').trim().split('\n')[0]) || t('mod.' + typeOf(up));
+          return h('li', { key: e.id, className: held && held.id === e.id ? 'dic-held' : undefined },
+            h('span', { className: 'dic-grip', title: t('dragToSort'), onPointerDown: (ev) => grab(ev, e.id) }, ICONS.grip(13)),
+            h('span', { className: 'dic-order-n' }, i + 1),
+            value && value.type === 'video' && value.url ? h('video', { src: `${value.url}#t=0.1`, muted: true, playsInline: true, preload: 'metadata', tabIndex: -1 }) : null,
+            h('span', { className: 'dic-order-name', title: name }, name),
+            h('button', { type: 'button', className: 'dic-icon-btn', disabled: !i, title: t('moveUp'), 'aria-label': `${t('moveUp')} ${i + 1}`, onClick: (ev) => move(ev, i, i - 1) }, ICONS.up(13)),
+            h('button', { type: 'button', className: 'dic-icon-btn', disabled: i === links.length - 1, title: t('moveDown'), 'aria-label': `${t('moveDown')} ${i + 1}`, onClick: (ev) => move(ev, i, i + 1) }, ICONS.down(13)));
+        })));
+    }
+
+    /** What a finished film is like, what was done to make everything fit, and its files. */
+    function FilmFacts({ film, video, name, t }) {
+      const facts = [film.clips > 1 && tf(t, 'clipsN', { n: film.clips }), film.seconds != null && tf(t, 'secondsN', { n: film.seconds }), film.width && `${film.width}×${film.height}`, film.fps && `${film.fps} fps`, film.lufs != null && `${film.lufs} LUFS`].filter(Boolean);
+      const notes = [film.held > 0 && tf(t, 'filmHeld', { n: film.held }), film.tempo > 1 && tf(t, 'filmTempo', { n: film.tempo }), film.cut > 0 && tf(t, 'filmCut', { n: film.cut }), film.quiet && t('filmQuiet')].filter(Boolean);
+      const file = (name || t('mod.compose')).replace(/[\\/:*?"<>|]+/g, ' ').trim();
+      return h('div', { className: 'dic-film' },
+        h('div', { className: 'dic-meta' }, facts.join(' · ')),
+        notes.map((x) => h('div', { key: x, className: 'dic-meta' }, x)),
+        h('div', { className: 'dic-row' },
+          h('a', { className: 'dic-ghost', href: video.url, download: `${file}.mp4` }, t('downloadFilm')),
+          film.url ? h('a', { className: 'dic-ghost', href: film.url, download: `${file}.srt` }, t('downloadSrt')) : null));
+    }
+
     function Outputs({ node, engine, running, t }) {
       const type = typeOf(node);
       const outs = node.outputs || {};
@@ -2716,6 +2912,7 @@ window.__ModuleLoader__.load({
         for (const port of outputsOf(node)) {
           const v = outs[port.id];
           if (v && !isSkip(v)) blocks.push(h(ValueView, { key: port.id, value: v, label: portLabel(node, port, t), t }));
+          if (port.id === 'video' && outs.__film && v && v.url) blocks.push(h(FilmFacts, { key: 'film', film: outs.__film, video: v, name: engine.boardName(), t }));
         }
       }
       if (!blocks.length) return h('div', { className: 'dic-out' }, h('div', { className: 'dic-out-empty' }, t('emptyOutput')));
@@ -2745,7 +2942,7 @@ window.__ModuleLoader__.load({
     }
 
     function ModuleNode(props) {
-      const { node, t, selected, alone, models, engine, connected, running, stand } = props;
+      const { node, t, selected, alone, models, engine, connected, running, stand, linksOf } = props;
       const type = typeOf(node);
       const mod = modOf(node);
       const ins = inputsOf(node);
@@ -2777,6 +2974,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dic-plabel' }, portLabel(node, port, t)),
           h(PortDot, { node, port, side: 'out', index: i, color: TYPE_COLORS[port.type], connected: connected.has(`${node.id}:out:${port.id}`), onDown: props.onPortDown })))) : null,
       h('div', { className: 'dic-body dic-scroll' },
+        ins.filter((port) => port.sort).map((port) => { const links = linksOf(node.id, port.id); return links.length > 1 ? h(LinkOrder, { key: port.id, node, port, links, engine, t }) : null; }),
         (mod.params || []).map((spec) => h(ParamField, { key: spec.key, spec, node, models, engine, t })),
         node.error ? h('div', { className: 'dic-err' }, node.error) : null,
         node.job ? h(JobBar, { node, engine, running, t }) : null,
@@ -2819,7 +3017,7 @@ window.__ModuleLoader__.load({
 
     // ------------------------------------------------------------ page
 
-    const CONTROLS = 'textarea,select,input,button,video,audio,a,.dic-node-bar,.dic-dot';
+    const CONTROLS = 'textarea,select,input,button,video,audio,a,.dic-grip,.dic-node-bar,.dic-dot';
     const INTERACTIVE = `${CONTROLS},.dic-out,.dic-body`;
     const NOTHING = { ids: [], edge: null };
     const DRAG_START = 3; // pixels; less than this is a click
@@ -3319,6 +3517,8 @@ window.__ModuleLoader__.load({
 
       const stands = standing(doc);
       const todo = summary(doc);
+      const nodeOf = new Map(notes.map((n) => [n.id, n]));
+      const linksOf = (id, port) => linksInto(doc, id, port).filter((e) => nodeOf.has(e.from)).map((e) => ({ e, up: nodeOf.get(e.from), value: valueFrom(nodeOf.get(e.from), e.fromPort) }));
       const steps = engine.history.can();
       const barAt = (at, min, side, size) => Math.round(Math.max(min, Math.min(at, (rootRef.current ? rootRef.current[side] : 0) - size)));
       const many = selected.length > 1 && !box ? boundsOf(notes.filter((n) => selected.includes(n.id))) : null;
@@ -3347,7 +3547,7 @@ window.__ModuleLoader__.load({
       h('div', { className: 'dic-world', style: { transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` } },
         h('svg', { className: 'dic-edges' }, edgeEls, draftEl),
         notes.map((node) => h(typeOf(node) === 'note' ? NoteNode : ModuleNode, {
-          key: node.id, node, ...common, stand: stands.get(node.id).state,
+          key: node.id, node, ...common, linksOf, stand: stands.get(node.id).state,
           selected: selected.includes(node.id), alone: selected.length === 1 && selected[0] === node.id,
           editing: editing === node.id,
         })),
@@ -3507,7 +3707,7 @@ window.__ModuleLoader__.load({
         const state = createStore(() => ({ status: 'loading' }));
         const store = createStore(emptyDoc);
         const toastStore = createStore(() => ({ msg: null }));
-        const engine = createEngine(store, modelStore, toastStore, t, { persist: () => flush() });
+        const engine = createEngine(store, modelStore, toastStore, t, { persist: () => flush(), boardName: () => (library.get().boards.find((b) => b.id === id) || {}).name });
         let timer = null;
         let lastSaved = null;
         let loaded = false;

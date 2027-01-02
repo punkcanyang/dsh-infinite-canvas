@@ -1378,3 +1378,114 @@ test('every text key exists in both languages', () => {
   for (const [, key] of src.matchAll(/\bt\('([\w.]+)'\)/g)) assert.ok(zh.includes(key), key)
   for (const [, key] of src.matchAll(/\btf\(t, '([\w.]+)'/g)) assert.ok(zh.includes(key), key)
 })
+
+// ------------------------------------------------------------ films
+
+const V = (n) => `${MEDIA}${n}.mp4`
+const upl = (id, type, url, name) => ({ id, type, params: { url, name } })
+const ndjson = (...rows) => new Response(rows.map((r) => JSON.stringify(r)).join('\n') + '\n', { headers: { 'content-type': 'application/x-ndjson' } })
+const FILM = { url: `${MEDIA}film-1.mp4`, seconds: 8, width: 2, height: 2, fps: 24, lufs: -14, held: 0, tempo: 1, cut: 0, srt: '1\n00:00:00,000 --> 00:00:01,000\nhi\n', srtUrl: `${MEDIA}film-1.srt` }
+const filmOf = (params, edges = [['a', 'video', 'f', 'video'], ['b', 'video', 'f', 'video'], ['n', 'audio', 'f', 'voice'], ['t', 'text', 'f', 'subtitle']], route = () => ndjson({ progress: 3 }, { progress: 60 }, { film: FILM })) => make(
+  [upl('a', 'input.video', V('a')), upl('b', 'input.video', V('b')), upl('n', 'input.audio', `${MEDIA}n.m4a`), { id: 't', type: 'note', text: 'hi' }, { id: 'f', type: 'compose', params }], edges, route)
+
+test('a film is asked for with its clips in order, and gives a video and subtitles', async () => {
+  const c = filmOf({})
+  const said = []
+  c.store.subscribe(() => said.push(c.get('f').statusText))
+  await c.engine.runAll()
+  assert.deepEqual(c.calls.find((x) => x.path === '/compose').body, { clips: [V('a'), V('b')], voices: [`${MEDIA}n.m4a`], subtitles: ['hi'], transition: 'cut', ratio: 'auto', fit: 'pad', longVoice: 'freeze', clipVolume: 100 })
+  const { video, srt, __film } = c.get('f').outputs
+  assert.deepEqual([c.get('f').status, video, srt.text, __film.url, __film.clips, T.standing(c.store.get()).get('f').state], ['done', { type: 'video', url: FILM.url }, FILM.srt, FILM.srtUrl, 2, 'fresh'])
+  assert.ok(said.includes('composing'))
+  await c.engine.runChanged()
+  assert.equal(c.count('/compose'), 1)
+  assert.equal(c.engine.costOf(['f'], true), null) // nothing here costs anything
+})
+
+test('no subtitles leave that branch out; what went wrong is said', async () => {
+  const c = filmOf({}, [['a', 'video', 'f', 'video']], () => ndjson({ film: { ...FILM, srt: '', srtUrl: null } }))
+  await c.engine.runAll()
+  assert.deepEqual([c.get('f').outputs.srt.type, c.get('f').outputs.__film.url], ['skip', undefined])
+  for (const [route, want] of [[() => ndjson({ progress: 1 }, { error: 'ffmpeg: no', code: 'x' }), 'ffmpeg: no'], [() => ndjson({ progress: 1 }), 'filmLost'], [() => json({ error: 'gone', code: 'file-gone' }, 422), 'gone']]) {
+    const bad = filmOf({}, undefined, route)
+    await bad.engine.runAll()
+    assert.deepEqual([bad.get('f').status, bad.get('f').error], ['error', want])
+  }
+  const none = filmOf({}, [['n', 'audio', 'f', 'voice']])
+  await none.engine.runAll()
+  assert.deepEqual([none.get('f').error, none.count('/compose')], ['needVideo', 0])
+})
+
+test('moving a clip changes the order it is asked for in, as one step to undo', async () => {
+  const c = make([...['a', 'b', 'c'].map((x) => upl(x, 'input.video', V(x))), { id: 'f', type: 'compose', params: {} }, { id: 'g', type: 'compose', params: {} }],
+    [['a', 'video', 'f', 'video'], ['a', 'video', 'g', 'video'], ['b', 'video', 'f', 'video'], ['c', 'video', 'f', 'video'], ['b', 'video', 'g', 'video']], () => ndjson({ film: FILM }))
+  const order = (id) => T.standing(c.store.get()).get(id).inputs.video.map((v) => v.url.slice(-5, -4)).join('')
+  await c.engine.runAll()
+  const drag = {}
+  c.engine.moveLink('f', 'video', 0, 1, drag)
+  c.engine.moveLink('f', 'video', 1, 2, drag)
+  assert.deepEqual([order('f'), order('g')], ['bca', 'ab'])
+  assert.equal(T.standing(c.store.get()).get('f').state, 'stale')
+  assert.equal(T.standing(c.store.get()).get('g').state, 'fresh')
+  c.engine.undo()
+  assert.deepEqual([order('f'), c.engine.history.can().undo, T.standing(c.store.get()).get('f').state], ['abc', 0, 'fresh'])
+  c.engine.redo()
+  assert.equal(order('f'), 'bca')
+  c.engine.moveLink('f', 'video', 2, 5)
+  c.engine.moveLink('f', 'video', -1, 0)
+  assert.equal(order('f'), 'bca')
+})
+
+test('a setting that makes no difference does not ask for the film again', async () => {
+  const c = filmOf({})
+  await c.engine.runAll()
+  const state = (params) => { c.engine.setParams('f', params); return T.standing(c.store.get()).get('f').state }
+  assert.equal(state({ musicVolume: 30 }), 'fresh') // no music
+  assert.equal(state({ fade: 1 }), 'fresh') // no dissolve
+  assert.equal(state({ clipVolume: undefined }), 'fresh') // empty means what it says in the field
+  assert.equal(state({ transition: 'fade' }), 'stale')
+  assert.equal(state({ transition: 'cut' }), 'fresh')
+  assert.equal(state({ longVoice: 'trim' }), 'stale')
+})
+
+test('grabbing the same frame again leaves the paid video after it alone', async () => {
+  const c = make([upl('a', 'input.video', V('a')), { id: 'g', type: 'frame', params: {} }, { id: 'v', type: 'video', params: { model: 'm', prompt: 'x' } }],
+    [['a', 'video', 'g', 'video'], ['g', 'image', 'v', 'frame']], (p, body, o) => (p === '/frame' ? json({ url: `${MEDIA}frame-1.png` }) : VIDEO_JOB()(p, body, o)))
+  await c.engine.runAll()
+  assert.deepEqual(c.calls[0].body, { video: V('a'), at: 'last' })
+  assert.equal(c.calls.find((x) => x.path === '/video').body.image, `${MEDIA}frame-1.png`)
+  await c.engine.runNode('g', true)
+  assert.equal(T.standing(c.store.get()).get('v').state, 'fresh')
+  await c.engine.runChanged()
+  assert.equal(c.count('/video'), 1)
+})
+
+test('a film waits for the review of its clip, and is cut from the version that is kept', async () => {
+  let n = 0
+  let reviews = 0
+  const c = make([...reviewNotes({ model: 'm', autoRetry: true, maxRetries: 1 }), { id: 'f', type: 'compose', params: {} }], [...VIDEO_REVIEW, ['v', 'video', 'f', 'video']], (p) => {
+    if (p === '/video') return json({ id: `job${++n}` })
+    if (p.startsWith('/video/')) return json({ status: 'completed', url: V(n) })
+    if (p === '/compose') return ndjson({ film: FILM })
+    reviews += 1
+    return json({ ...PASS, ...(reviews === 1 ? { verdict: 'fail', pass: false, score: 20 } : {}) })
+  })
+  await c.engine.runAll()
+  assert.deepEqual(c.calls.filter((x) => x.path === '/compose').map((x) => x.body.clips), [[V(2)]])
+})
+
+test('an uploaded file is sent as it is', async () => {
+  const sent = []
+  const c = make([{ id: 'a', type: 'input.video', params: {} }], [], () => json({}))
+  globalThis.fetch = async (path, o) => { sent.push([path, o]); return sent.length > 1 ? json({ error: 'no', code: 'unsupported' }, 415) : json({ url: V('a') }) }
+  const blob = new Blob(['abc'], { type: 'video/mp4' })
+  assert.equal((await c.engine.uploadFile(blob)).url, V('a'))
+  assert.ok(sent[0][1].body === blob && sent[0][1].headers['content-type'] === 'video/mp4' && sent[0][1].headers['x-infinite-canvas'] === '1')
+  await assert.rejects(c.engine.uploadFile(blob), /no/)
+})
+
+test('film and frame links from someone else are not opened', () => {
+  const doc = (outputs) => T.normalizeDoc({ version: 2, view: { x: 0, y: 0, scale: 1 }, edges: [], notes: [{ id: 'f', type: 'compose', x: 0, y: 0, w: 1, h: 1, status: 'done', params: {}, outputs }] }).notes[0]
+  assert.deepEqual(doc({ video: { type: 'video', url: FILM.url }, __film: { type: 'meta', url: 'https://evil.example/a.srt' } }).outputs, {})
+  assert.ok(doc({ video: { type: 'video', url: FILM.url }, __film: { type: 'meta', url: FILM.srtUrl } }).outputs.video)
+})
