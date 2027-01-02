@@ -31,6 +31,14 @@ You can also require a length, an aspect ratio or a minimum mean volume. `ffmpeg
 
 Image review works from the same kind of criteria. It takes up to 12 pictures at once and passes on the best. Linked to a single image generation node, it can have the picture redone as well.
 
+## Make a few, keep one
+
+An image node can make one to four pictures at a time. They appear in a grid. Click one, and that is the only picture the nodes after it receive; until you choose, it's the first. Choosing another costs nothing. Nodes that used the old one are marked Out of date, and if you switch back they are current again.
+
+Link the image node to an image review and every picture gets a score. The winner becomes the chosen picture on the image node too. A video linked straight to the image node waits for that decision, so it isn't made from the wrong picture first. It also waits when the review can't judge a picture and asks you, or when one of its requests fails. Change the choice by hand on either node and the other follows. A review linked to several image nodes only picks what it passes on itself; the choice on each image node stays as it was.
+
+Each image node keeps its last five results. Page through them with the arrows above the grid: whichever you stop at is the one passed on, with the picture you had chosen then.
+
 ## The last step happens here too
 
 <img src="assets/readme/film-en.jpg" width="100%" alt="The film node: two clips that can be dragged into order with transition, shape and narration settings on the left; the finished film at -14 LUFS and its SRT subtitles, ready to download, on the right">
@@ -53,13 +61,13 @@ A decision node asks a model to pick one of your options. A condition node follo
 
 Edit a note or a setting, and the nodes it affects are marked Out of date straight away. Everything after them reads May be out of date. Run changes runs only those, and if a node comes back with the same answer as before, the nodes below it are left alone. In the picture the taglines were edited, so the video side won't run.
 
-If the inputs are fine but you don't like the result, press Get another result in the node's top right corner. To start from scratch, open the arrow next to the run button and choose Rerun everything.
+If the inputs are fine but you don't like the result, press Get another result in the node's top right corner. An image node keeps the earlier pictures. A video node with no review linked to it replaces the old video. To start from scratch, open the arrow next to the run button and choose Rerun everything.
 
 ## Video is expensive, so it asks first
 
 <img src="assets/readme/safety-en.jpg" width="100%" alt="Three states: the confirmation before a run, the buttons shown when a review can't be read, and a video job kept after stopping">
 
-- Before a run, you see the most model nodes that can run, how many videos can be made, and how many more a failed review could add. It only asks when video is involved; text and images run straight away, and so do redos asked for by an image review.
+- Before a run, you see the most model nodes that can run, how many videos can be made, and how many more a failed review could add. It only asks when video is involved; text and images run straight away, and so do redos asked for by an image review. Four pictures cost four times as much as one.
 - When two reviews judge the same video and one that can redo it also reads the other's report, no version is chosen: the newest goes out. If it keeps failing, every run redoes it again, so every run asks first, for pictures too.
 - If a model's answer can't be read, nothing is scored and nothing is redone. The node shows what the model said and waits for you.
 - A video job is written to disk before the request goes out. After a page reload, a stop or a dsh restart, Keep checking picks up the same video.
@@ -172,6 +180,7 @@ A canvas file contains your prompts and results, so look through it before you s
 
 - The built-in free voice is macOS `say`. On other systems, pick a speech model from your gateway.
 - Subtitles are not burned into the picture. Load the SRT file in your player or editor.
+- Some image models only make one picture per request. Ask for more and the plugin requests the rest one by one. If some of those fail, you keep the pictures that arrived, and the node says how many were asked for, how many came and why. Pictures that arrived before you press Stop are kept too.
 - A film can have up to 40 clips. Uploaded videos can be MP4, MOV or WebM, up to 4 GB each.
 - HDR footage is converted to standard colour and comes out slightly darker than the original.
 - A film whose sound is below -40 LUFS keeps its level instead of being pulled up to -14, which would only raise the noise. A film with nothing but a few knocks or claps stops short of -14 for the same reason.
