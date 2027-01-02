@@ -17,6 +17,7 @@ const KEEP_PACK = 10 * 60 * 1000
 const OWN = /^\/api\/infinite-canvas\/media\/([\w.-]+)$/
 const MENTIONED = /\/media\\?\/([\w.-]+)/g // also in text nobody made sense of
 const MAX_TEXT = 64 * 1024 * 1024
+const isVideo = (mime) => /^video\//.test(mime)
 const extOf = (name) => name.split('.').pop().toLowerCase()
 
 /** Every string in a JSON value, replaced by what `change` makes of it. */
@@ -35,6 +36,9 @@ function mediaIn(doc) {
 export function createMedia({ mediaDir, mediaUrl, newName, sniffExt, MIME, boards, readLedger, run, limit, systemTrash }) {
   const at = (name) => join(mediaDir, name)
   const statOf = async (name) => { const s = await fsp.stat(at(name)).catch(() => null); return s && s.isFile() ? s : null }
+
+  /** What was just given out again counts as new: the canvas that got it may not be saved yet. */
+  const renew = (name) => fsp.utimes(at(name), new Date(), new Date()).catch(() => {})
 
   // ---------------------------------------------------------------- what is there, and who uses it
 
@@ -57,6 +61,7 @@ export function createMedia({ mediaDir, mediaUrl, newName, sniffExt, MIME, board
       if (extOf(name) === 'mp4') item.name = name
       items.set(key, item)
     }
+    if (!items.size) return []
     for (const { id, deleted, text } of await boards.texts()) {
       const used = new Set([...text.matchAll(MENTIONED)].map((m) => groupOf(m[1])))
       // A video that has come in may be known to its canvas only by the job that made it.
@@ -73,7 +78,11 @@ export function createMedia({ mediaDir, mediaUrl, newName, sniffExt, MIME, board
       state: item.boards.length ? 'used' : item.deleted ? 'deleted' : Date.now() - item.at < FRESH ? 'fresh' : 'unused',
     })).sort((a, b) => b.at - a.at)
   }
-  const list = async () => ({ dir: mediaDir, items: (await survey()).map(({ files, ...item }) => ({ ...item, url: mediaUrl(item.name) })) })
+  /** `unlinked` when not one file is used by any canvas: more likely than not these are the canvases of another folder. */
+  const list = async () => {
+    const items = await survey()
+    return { dir: mediaDir, unlinked: items.length > 0 && !items.some((item) => item.boards.length || item.deleted), items: items.map(({ files, ...item }) => ({ ...item, url: mediaUrl(item.name) })) }
+  }
 
   async function discard(files) {
     if (systemTrash) {
@@ -85,15 +94,19 @@ export function createMedia({ mediaDir, mediaUrl, newName, sniffExt, MIME, board
     if (!left.length) return null
     const folder = at('.trash')
     await fsp.mkdir(folder, { recursive: true })
-    for (const name of left) await fsp.rename(at(name), join(folder, name))
-    return folder
+    // One that is locked stays, and keeps no other one from going.
+    const done = await Promise.all(left.map((name) => fsp.rename(at(name), join(folder, name)).then(() => true, () => false)))
+    return done.includes(true) ? folder : null
   }
   /** Clear out these, as far as still nothing uses them. No canvas is saved in the meantime. */
   const clean = (names) => boards.inTurn(async () => {
     const wanted = new Set(Array.isArray(names) ? names : [])
     const going = (await survey()).filter((item) => item.state === 'unused' && wanted.has(item.name))
     const folder = going.length ? await discard(going.flatMap((item) => item.files)) : null
-    return { moved: going.map((item) => item.name), size: going.reduce((n, item) => n + item.size, 0), folder }
+    const still = new Set()
+    for (const item of going) for (const name of item.files) if (await statOf(name)) still.add(item)
+    const moved = going.filter((item) => !still.has(item))
+    return { moved: moved.map((item) => item.name), size: moved.reduce((n, item) => n + item.size, 0), folder, stuck: still.size }
   })
 
   // ---------------------------------------------------------------- packing
@@ -108,7 +121,7 @@ export function createMedia({ mediaDir, mediaUrl, newName, sniffExt, MIME, board
       const stat = await statOf(file)
       if (stat) files.push({ name: `media/${file}`, path: at(file), size: stat.size }); else missing.push(file)
     }
-    const title = String(name || 'Canvas').slice(0, 80)
+    const title = String(name || 'Canvas').slice(0, 80).toWellFormed()
     const made = zip([{ name: 'canvas.json', text: JSON.stringify({ kind: 'dsh-infinite-canvas', name: title, doc }, null, 2) }, ...files])
     if (made.length > Math.min(LIMIT, limit)) throw Object.assign(new Error('This canvas has more than 4 GB of media, which is too much for one file'), { status: 413, code: 'pack-too-large' })
     for (const [token, p] of packs) if (Date.now() - p.at > KEEP_PACK) packs.delete(token)
@@ -149,9 +162,9 @@ export function createMedia({ mediaDir, mediaUrl, newName, sniffExt, MIME, board
       if (!entry.size || (text ? head.includes(0) : sniffExt(head) === 'bin')) return null
       const ext = text ? 'srt' : sniffExt(head, claimed)
       if (!MIME[ext]) return null
-      let to = MIME[ext] === claimed ? name : newName(ext)
+      let to = MIME[ext] === claimed || (isVideo(MIME[ext]) && isVideo(claimed)) ? name : newName(ext) // videos are kept as .mp4 here, whatever the gateway sent
       const there = await statOf(to)
-      if (there && there.size === entry.size && await fingerprint(at(to)) === hash.digest('hex')) return { name: to, had: true }
+      if (there && there.size === entry.size && await fingerprint(at(to)) === hash.digest('hex')) { await renew(to); return { name: to, had: true } }
       if (there) to = newName(ext)
       await fsp.rename(part, at(to))
       return { name: to }
@@ -175,7 +188,7 @@ export function createMedia({ mediaDir, mediaUrl, newName, sniffExt, MIME, board
       const chunks = []
       await pipeline(...await entries.get(main).open(), async (source) => { for await (const chunk of source) chunks.push(chunk) }, { signal })
       let j
-      try { j = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { throw bad('the canvas in it is damaged') }
+      try { j = JSON.parse(Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '')) } catch { throw bad('the canvas in it is damaged') }
       const doc = j && (j.doc || j)
       if (!doc || !Array.isArray(doc.notes)) throw bad('there is no canvas in it')
       const folder = `${main.slice(0, -'canvas.json'.length)}media/`
@@ -186,7 +199,7 @@ export function createMedia({ mediaDir, mediaUrl, newName, sniffExt, MIME, board
       for (const name of wanted) {
         const entry = entries.get(folder + name)
         const got = entry && MIME[extOf(name)] ? await take(entry, name, signal) : null
-        if (got) { if (!got.had) added.push(got.name); if (got.name !== name) renamed.set(name, got.name) } else if (entry || !await statOf(name)) missing += 1
+        if (got) { if (!got.had) added.push(got.name); if (got.name !== name) renamed.set(name, got.name) } else if (entry || !await statOf(name)) missing += 1; else await renew(name)
       }
       const change = (s) => { const m = OWN.exec(s); return m && renamed.has(m[1]) ? mediaUrl(renamed.get(m[1])) : s }
       return { name: typeof j.name === 'string' ? j.name : '', doc: renamed.size ? eachString(doc, change) : doc, added: added.length, missing }

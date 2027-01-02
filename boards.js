@@ -17,7 +17,7 @@ const MAX_FILE = 64 * 1024 * 1024
 const INDEX = 'index.json'
 const sha = (text) => createHash('sha256').update(text).digest('hex').slice(0, 20)
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v)
-const cleanName = (v) => (typeof v === 'string' ? v.trim().slice(0, 80) : '')
+const cleanName = (v) => (typeof v === 'string' ? v.trim().slice(0, 80).toWellFormed() : '') // the cut may go through an emoji
 
 export async function writeAtomic(file, text) {
   await fsp.mkdir(dirname(file), { recursive: true })
@@ -288,13 +288,17 @@ export function createBoards({ boardsDir }) {
     return answer(200, { meta: await remember(to, await read(to), { ...kept, name, inFile: was ? name : undefined }) })
   })
 
-  /** The text of every canvas there is, deleted ones too, to see what they refer to. Fails when one cannot be read. */
+  /** The text of every canvas there is, deleted ones too, to see what they refer to. Fails when one cannot be read, or the folder is not there: nobody knows then what is used. */
   async function texts() {
     const all = []
     for (const [dir, deleted] of [[boardsDir, false], [trashDir, true]]) {
-      const names = await fsp.readdir(dir).catch((error) => { if (error.code === 'ENOENT') return []; throw error })
+      const names = await fsp.readdir(dir).catch((error) => {
+        if (error.code !== 'ENOENT') throw error
+        if (deleted) return []
+        throw Object.assign(new Error(`The folder with the canvases is not there: ${boardsDir}`), { status: 409, code: 'no-boards-folder' })
+      })
       for (const file of names) {
-        if (!/\.json$/i.test(file) || file.toLowerCase() === INDEX || /\.meta\.json$/.test(file)) continue
+        if (deleted ? !/\.json$/i.test(file) || /\.meta\.json$/.test(file) : !isCanvasFile(file)) continue
         const text = await fsp.readFile(join(dir, file), 'utf8').catch((error) => { if (error.code === 'ENOENT' || error.code === 'EISDIR') return null; throw error })
         if (text !== null) all.push({ file, id: deleted ? null : idOf(file), deleted, text })
       }

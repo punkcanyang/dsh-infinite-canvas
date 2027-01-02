@@ -264,6 +264,8 @@ export function createFilms({ ffmpeg, ffprobe, mediaDir, mediaPath, mediaUrl }) 
   /** Only files on this disk, whatever a file may ask ffmpeg to open. */
   const input = (file, ...before) => [...before, '-protocol_whitelist', 'file', '-i', file]
   const exists = (file) => fsp.access(file).then(() => true, () => false)
+  /** What was made before and is given out again counts as new, so that it is not cleared out before its canvas is saved. */
+  const stillThere = (file) => fsp.utimes(file, new Date(), new Date()).then(() => true, () => exists(file))
 
   /** Where a canvas address leads, when the file is still there. */
   async function fileOf(url) {
@@ -468,7 +470,7 @@ export function createFilms({ ffmpeg, ffprobe, mediaDir, mediaPath, mediaUrl }) 
   async function ready(name) {
     try {
       const film = JSON.parse(await fsp.readFile(join(mediaDir, `${name}.json`), 'utf8'))
-      return Array.isArray(film.speech) && await exists(join(mediaDir, `${name}.mp4`)) ? film : null
+      return Array.isArray(film.speech) && await stillThere(join(mediaDir, `${name}.mp4`)) ? film : null
     } catch { return null }
   }
 
@@ -520,7 +522,7 @@ export function createFilms({ ffmpeg, ffprobe, mediaDir, mediaPath, mediaUrl }) 
     mediaPath(url)
     const name = `${nameFor('frame', { url, at, wanted })}.png`
     const target = join(mediaDir, name)
-    if (await exists(target)) return { url: mediaUrl(name) }
+    if (await stillThere(target)) return { url: mediaUrl(name) }
     const file = await fileOf(url)
     const info = await probeClip(file, signal)
     const end = info.lead + info.seconds

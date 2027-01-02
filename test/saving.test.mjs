@@ -17,7 +17,7 @@ let base
 before(async () => {
   process.env.DSH_HOME = home
   let handler
-  apply({ effect: (f) => f(), webServer: { register: (r) => { handler = r.handler } } }, { baseURL: 'http://127.0.0.1:9' })
+  apply({ effect: (f) => f(), webServer: { register: (r) => { handler = r.handler } } }, { baseURL: 'http://127.0.0.1:9', trash: false })
   server = http.createServer((q, s) => handler(q, s))
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   base = `http://127.0.0.1:${server.address().port}`
@@ -42,7 +42,7 @@ function openWindow(net = {}) {
     __ModuleLoader__: { load(m) { mod = m } },
   }
   const go = async (url, opts = {}) => {
-    const call = { path: String(url).replace('/api/infinite-canvas', ''), body: opts.body ? JSON.parse(opts.body) : undefined }
+    const call = { path: String(url).replace('/api/infinite-canvas', ''), body: typeof opts.body === 'string' ? JSON.parse(opts.body) : undefined }
     sent.push(call)
     const made = net.before && await net.before(call)
     if (made) return made
@@ -441,4 +441,34 @@ test('clicking a node in one window does not stop what another one is running', 
   go(); await run; assert.equal(await ia.flush(), true)
   assert.deepEqual([clash(ia), a.sent.filter((c) => c.path === '/video').length, ia.store.get().notes[2].status], [null, 1, 'done'])
   assert.ok(onDisk('click.json').notes[2].outputs.video)
+})
+
+test('media that an open canvas, its undo or its video job may still need are not offered for clearing', async () => {
+  const media = path.join(home, 'infinite-canvas', 'media'); fs.mkdirSync(media, { recursive: true })
+  const put = (name) => { fs.writeFileSync(path.join(media, name), name); const at = Date.now() / 1000 - 9000; fs.utimesSync(path.join(media, name), at, at) }
+  for (const name of ['m-undo.png', 'm-idle.png', 'm-late.png', 'video-jobz.mp4']) put(name)
+  const at = { params: {}, x: 0, y: 0, w: 260, h: 290 }
+  await api('/boards/media', { name: 'media', doc: doc(note('n', '0'), { ...at, id: 'i', type: 'input.image', params: { url: '/api/infinite-canvas/media/m-undo.png' } }, { ...at, id: 'v', type: 'video', status: 'error', outputs: {}, job: { rid: 'request-z', id: 'jobz' } }) })
+  const w = openWindow({ before: (c) => (c.path.startsWith('/video/') ? new Response('{"error":"x"}', { status: 400 }) : null) })
+  const inst = await w.open('media')
+  inst.engine.history.edit((d) => ({ ...d, notes: d.notes.slice(0, 1) })); assert.equal(await inst.flush(), true)
+  const states = async () => { await w.boards.loadMedia(); return Object.fromEntries(w.boards.media.get().items.map((x) => [x.name, x.state])) }
+  const seen = await states()
+  assert.deepEqual([seen['m-undo.png'], seen['video-jobz.mp4'], seen['m-idle.png']], ['open', 'open', 'unused'])
+  // Used since the list was shown.
+  inst.engine.edit('n', { text: 'x', url: '/api/infinite-canvas/media/m-late.png' })
+  await w.boards.cleanMedia(['m-idle.png', 'm-late.png'])
+  assert.deepEqual(['m-idle.png', 'm-late.png'].map((n) => fs.existsSync(path.join(media, n))), [false, true])
+})
+
+test('what came of an import is there to read later, and one runs at a time', async () => {
+  const w = openWindow(); await w.boards.start()
+  const file = (text, name) => new File([text], name)
+  const good = w.boards.takeIn(file(JSON.stringify({ name: 'taken in', doc: doc(note('n', 'i')) }), 'a.json'))
+  assert.equal(w.boards.importing.get().busy, true)
+  assert.equal(await w.boards.takeIn(file('{}', 'b.json')), false)
+  assert.equal(await good, true)
+  assert.equal(await w.boards.takeIn(file('PK broken', 'c.zip')), false)
+  assert.ok(w.boards.importing.get().error && !w.boards.importing.get().busy)
+  assert.equal((await listed()).filter((x) => x.name === 'taken in').length, 1)
 })

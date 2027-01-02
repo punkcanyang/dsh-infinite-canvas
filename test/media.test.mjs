@@ -136,3 +136,62 @@ test('only what nothing uses can be cleared out', async () => {
   fs.chmodSync(path.join(c.boardsDir, 'hurt.json'), 0o644)
   if (process.getuid && process.getuid() !== 0) assert.ok(blind.status >= 500 && c.files().includes('idle3.png'))
 })
+
+test('without the canvases nobody knows what is used', async () => {
+  const d = await computer('d')
+  assert.deepEqual((await d.get('/media')).items, [])
+  d.put('one.png', PNG(1)); d.put('two.png', PNG(2))
+  await d.post('/boards/b1', { doc: doc(image('i', 'one.png')) })
+  assert.equal((await d.get('/media')).unlinked, false)
+  // Its disk is not connected.
+  fs.renameSync(d.boardsDir, `${d.boardsDir}-away`)
+  const r = await d.post('/media/clean', { names: ['one.png', 'two.png'] })
+  assert.deepEqual([r.status, r.code, (await d.get('/media')).code], [409, 'no-boards-folder', 'no-boards-folder'])
+  // A page that finds nothing begins a canvas of its own, and the folder is there again, without the others.
+  await d.post('/boards/new', { doc: doc({ id: 'n', type: 'note', text: 'hi' }) })
+  assert.equal((await d.get('/media')).unlinked, true)
+  assert.deepEqual(d.files(), ['one.png', 'two.png'])
+  // A canvas by any name counts.
+  fs.writeFileSync(path.join(d.boardsDir, 'story.meta.json'), JSON.stringify(doc(image('i', 'two.png'))))
+  assert.equal((await d.get('/media')).items.find((x) => x.name === 'two.png').state, 'used')
+})
+
+test('what was given out again a moment ago is not cleared out', async () => {
+  const e = await computer('e')
+  for (const n of ['had.png', 'here.png', 'idle.png']) e.put(n, PNG(n.length))
+  const got = await e.post('/unpack', await pack([canvas(doc(image('i', 'had.png', 'here.png'))), { name: 'media/had.png', text: PNG(7) }]))
+  assert.deepEqual([got.added, got.missing], [0, 0])
+  await e.post('/boards/x', { doc: doc() })
+  assert.deepEqual((await e.post('/media/clean', { names: ['had.png', 'here.png', 'idle.png'] })).moved, ['idle.png'])
+})
+
+test('a file that cannot be moved keeps no other one from going', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('locks a file the way the Finder does')
+  const f = await computer('f')
+  await f.post('/boards/x', { doc: doc() })
+  for (const n of ['a.png', 'b.png', 'c.png']) f.put(n, PNG(1))
+  spawnSync('chflags', ['uchg', path.join(f.mediaDir, 'b.png')])
+  const r = await f.post('/media/clean', { names: ['a.png', 'b.png', 'c.png'] })
+  const again = await f.post('/media/clean', { names: ['b.png'] })
+  spawnSync('chflags', ['nouchg', path.join(f.mediaDir, 'b.png')])
+  assert.deepEqual([r.moved.sort(), r.stuck, f.files()], [['a.png', 'c.png'], 1, ['b.png']])
+  assert.deepEqual([again.moved, again.stuck, again.folder], [[], 1, null])
+})
+
+test('small oddities of packs do not stop them', async () => {
+  const g = await computer('g')
+  // A video that is kept as .mp4 and is none keeps its name, and is not stored again each time.
+  const mov = Buffer.concat([Buffer.from([0, 0, 0, 20]), Buffer.from('ftypqt  '), Buffer.alloc(200, 3)])
+  g.put('video-q.mp4', mov)
+  const d = doc({ id: 'v', type: 'video', params: {}, outputs: { video: { type: 'video', url: `${M}video-q.mp4` } } })
+  const made = await g.packed({ name: `${'x'.repeat(79)}😀`, doc: d })
+  assert.equal(made.bytes.length, made.size)
+  for (const at of [g, await computer('h')]) {
+    const first = await at.post('/unpack', made.bytes)
+    const second = await at.post('/unpack', made.bytes)
+    assert.deepEqual([first.doc, second.doc, second.added, at.files()], [d, d, 0, ['video-q.mp4']])
+  }
+  const marked = await g.post('/unpack', await pack([{ name: 'canvas.json', text: `\uFEFF${canvas(d, 'm').text}` }]))
+  assert.deepEqual([marked.status, marked.name], [200, 'm'])
+  assert.ok((await g.post('/boards/long', { name: `${'x'.repeat(79)}😀`, doc: d })).meta.name.isWellFormed())
+})

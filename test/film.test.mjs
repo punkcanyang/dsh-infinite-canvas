@@ -225,9 +225,11 @@ test('the same request gives the same film without cutting it again; another one
   const body = { clips: [url('green.mp4'), url('green.mp4')] }
   const [a, b] = await Promise.all([compose(body), compose(body)])
   assert.equal(a.film.url, b.film.url)
-  const { mtimeMs } = fs.statSync(a.file)
+  const { ino } = fs.statSync(a.file)
+  fs.utimesSync(a.file, 1e9, 1e9)
   const again = await compose(body)
-  assert.deepEqual([again.film, again.steps.length, fs.statSync(a.file).mtimeMs], [a.film, 0, mtimeMs])
+  assert.ok(Date.now() - fs.statSync(a.file).mtimeMs < 60000, 'it counts as new, so that it is not cleared out')
+  assert.deepEqual([again.film, again.steps.length, fs.statSync(a.file).ino], [a.film, 0, ino])
   assert.notEqual((await compose({ ...body, ratio: '1:1' })).film.url, a.film.url)
   fs.rmSync(a.file)
   assert.equal((await compose(body)).film.url, a.film.url); assert.ok(fs.existsSync(a.file))
