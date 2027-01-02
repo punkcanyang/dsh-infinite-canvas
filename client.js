@@ -945,7 +945,11 @@ window.__ModuleLoader__.load({
       if (n.results !== undefined) clean.results = soundResults(n.results);
       if (n.came !== undefined) clean.came = (soundResults([n.came]) || [])[0];
       if (n.pick !== undefined) clean.pick = soundPick(n.pick);
-      if (n.home !== undefined) clean.home = (soundPick({ url: n.home }) || {}).url;
+      if (n.home !== undefined) {
+        const at = soundPick(n.home);
+        const stood = at && n.home.stood && typeof n.home.stood === 'object' ? Object.fromEntries(Object.entries(n.home.stood).filter(([, v]) => typeof v === 'string')) : {};
+        clean.home = at && { url: at.url, stood };
+      }
       if (!ownMediaOnly(n.outputs)) Object.assign(clean, { outputs: {}, key: undefined, status: 'idle', error: null });
       return clean;
     };
@@ -1730,16 +1734,16 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       /**
        * After reviews of a generator's output have finished: the version that did best is the one everybody gets.
        * Every review of it on the canvas has a say, also one that was not part of this run, as long as what it said still answers what it would be asked now.
-       * `ids` are the reviews that have just finished.
+       * `ids` are the reviews that have just finished, `among` says which ones have a say.
        */
-      function choose(src, ids) {
+      function choose(src, ids, among = () => true) {
         const gen = find(src);
         // An image node whose last attempt failed still gives out the pictures it had.
         if (!gen || !gen.key || (gen.status !== 'done' && !(typeOf(gen) === 'image' && !isBusy(gen) && standing(store.get()).get(src).holds))) return;
         const made = mediaId((gen.outputs || {})[typeOf(gen)]); // everything it made last, of which `now` is passed on
         const now = chosenOf(gen);
         const all = standing(store.get());
-        const reviews = store.get().notes.filter((n) => (n.outputs || {}).__review && sourceAbove(n.id) === src && (ids.includes(n.id) || !isBusy(n)));
+        const reviews = store.get().notes.filter((n) => (n.outputs || {}).__review && sourceAbove(n.id) === src && among(n) && (ids.includes(n.id) || !isBusy(n)));
         if (reviews.some((n) => n.status === 'manual' && mediaId(judgedBy(typeOf(n), n.outputs.__review)[0]) === made)) return; // a person has to look at this one
         let voters = reviews.map((n) => {
           const mine = ids.includes(n.id);
@@ -1768,7 +1772,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const better = (x, y) => { const by = x.missed - y.missed || y.passes - x.passes || ahead(x, y); return by > 0 || (by === 0 && mediaId(x.from) !== mediaId(y.from)) ? y : x; };
         const best = takes.length ? takes.reduce(better) : null;
         // One whose request failed in an earlier run has yet to judge the newest version: that one stays for it, and so does its error.
-        const failed = store.get().notes.filter((n) => isReview(n) && !ids.includes(n.id) && n.status === 'error' && sourceAbove(n.id) === src
+        const failed = store.get().notes.filter((n) => isReview(n) && among(n) && !ids.includes(n.id) && n.status === 'error' && sourceAbove(n.id) === src
           && !((n.outputs || {}).__review && mediaId(judgedBy(typeOf(n), n.outputs.__review)[0]) === made));
         /** Whether the generator gives this one out and all these reviews stand for it already. */
         const settled = (url, picks) => url === now && [...picks.keys()].every((id) => find(id).outputs.__review.url === url);
@@ -1849,8 +1853,14 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
             const first = linked.filter((n) => !reviewsAbove(d, all, n.id).length);
             if (first.length === linked.length) choose(gen.id, []);
             // Where one reads the report of another, that one has chosen; moving it would change what was asked.
-            else if (first.length === 1 && apart.includes(first[0]) && (first[0].outputs.__review.pass || (before && linked.every((n) => n === first[0] || !all.get(n.id).holds)))) update(gen.id, { pick: { url: first[0].outputs.__review.url } });
+            else if (first.length === 1 && apart.includes(first[0]) && first[0].outputs.__review.pass) update(gen.id, { pick: { url: first[0].outputs.__review.url } });
             else if (!apart.some((n) => first.includes(n))) for (const n of apart) follow(n.id);
+            // The ones that read those reports have yet to answer, or to answer again: what they are about to read is settled first.
+            else if (before && linked.every((n) => first.includes(n) || !all.get(n.id).holds)) {
+              if (first.every((n) => apart.includes(n)) && new Set(first.map((n) => n.outputs.__review.url)).size === 1) { update(gen.id, { pick: { url: first[0].outputs.__review.url } }); continue; }
+              choose(gen.id, [], (n) => first.some((x) => x.id === n.id));
+              for (const n of linked) if (!first.includes(n) && standing(store.get()).get(n.id).holds) follow(n.id); // what it reads may now say again what it answered
+            }
             continue;
           }
           const url = chosenOf(gen);
@@ -1899,18 +1909,17 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const reviews = store.get().notes.filter((n) => sourceAbove(n.id) === id && !isBusy(n) && (n.outputs || {}).__review);
         const was = chosenOf(node);
         // Where the reviews had left it. Looking at other results and coming back there is not a choice.
-        const home = node.home || (!(node.pick && node.pick.byHand) && !reviews.some((n) => versionsOf(n).some((v) => v.picked && v.url === was)) ? was : undefined);
+        const home = node.home || (!(node.pick && node.pick.byHand) && !reviews.some((n) => versionsOf(n).some((v) => v.picked && v.url === was)) ? { url: was, stood: Object.fromEntries(reviews.map((n) => [n.id, n.outputs.__review.url])) } : undefined);
         update(id, (n) => ({ ...withResult(n, result, true), status: 'done', error: null, statusText: '' }));
         const url = chosenOf(find(id));
-        const back = url === home && !(result.pick && result.pick.byHand);
+        const back = !!home && url === home.url && !(result.pick && result.pick.byHand);
         update(id, { home: back ? undefined : home });
         markChosen(id, back ? {} : { url, from: result.value });
         const picks = saidOf(reviews.map((n) => find(n.id)), url);
-        // A question that was open there is asked again.
-        if (back) for (const [n, v] of picks) {
-          const these = versionsOf(find(n)).filter((x) => x.asked === v.asked && mediaId(x.from) === mediaId(v.from));
-          const open = !these.some((x) => x.pass) && these.find((x) => x.verdict === 'manual');
-          if (open) picks.set(n, open);
+        // Each review stands where it stood, which may be a question about another of these pictures.
+        if (back) for (const n of reviews) {
+          const v = versionsOf(find(n.id)).find((x) => x.key && x.url === (home.stood || {})[n.id]);
+          if (v && !(v.byHand && !v.pass)) picks.set(n.id, v);
         }
         store.set((d) => ({ ...d, notes: d.notes.map((n) => (picks.has(n.id) ? withVersion(n, picks.get(n.id)) : n)) }));
       }

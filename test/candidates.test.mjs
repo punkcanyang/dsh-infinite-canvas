@@ -756,7 +756,7 @@ test('only looking at an earlier result is not a choice', async () => {
   c.engine.showResult('i', 0)
   c.engine.showResult('i', 1)
   assert.deepEqual([c.get('i').pick.url, c.get('i').pick.byHand], [M('b1'), true])
-  for (const home of [{}, 'https://evil.example/x.png', 7]) assert.equal(T.normalizeDoc({ version: 2, notes: [{ ...c.get('i'), home }], edges: [] }).notes[0].home, undefined)
+  for (const home of [{}, 'https://evil.example/x.png', 7, null, { url: 'https://evil.example/x.png', stood: { r: 'x' } }]) assert.equal(T.normalizeDoc({ version: 2, notes: [{ ...c.get('i'), home }], edges: [] }).notes[0].home, undefined)
 })
 
 test('the question also warns when the change is above the image node', async () => {
@@ -885,6 +885,28 @@ test('the middle one of three linked reviews follows when it is run by itself', 
   await c.engine.runChanged()
   await c.engine.runChanged()
   assert.deepEqual([stand(c), c.review('s').url, c.pending()], ['a2,a2,a2', M('a2'), 0])
+})
+
+test('reviews that are read by another one settle on one picture first, however many they are', async () => {
+  let broken = true
+  const c = make([four('i', { count: '2' }), ...['p', 'q', 's'].map((x) => look(x, { autoRetry: false })), video()], [...['p', 'q', 's'].map((x) => ['i', 'image', x, 'image']), ['p', 'report', 'q', 'brief'], ['i', 'image', 'v', 'frame']], scores({ a1: 30, a2: 60 }), (p, b) => (broken && p === '/review' && b.criteria[0].text !== 's' ? json({ error: 'busy' }, 502) : undefined))
+  await c.engine.runChanged()
+  broken = false
+  await c.engine.runNode('p')
+  await c.engine.runChanged()
+  assert.deepEqual([stand(c), c.review('s').url, videos(c), c.pending()], ['a2,a2,a2', M('a2'), ['a2'], 0])
+})
+
+test('looking at an earlier result and coming back leaves every review where it was', async () => {
+  const by = { p: { a: 50, b1: 40, b2: 'manual' }, q: { a: 50, b1: 55, b2: 90 } }
+  const c = make([four('i', { count: '2' }), look('p', { maxRetries: 1 }), look('q', { maxRetries: 1 }), video()], [['i', 'image', 'p', 'image'], ['i', 'image', 'q', 'image'], ['i', 'image', 'v', 'frame']], (f, who) => by[who][f] ?? by[who][f[0]])
+  await c.engine.runChanged()
+  const all = () => JSON.stringify([T.chosenOf(c.get('i')), ...['p', 'q'].map((x) => [c.get(x).status, c.review(x).url]), c.states(), c.pending()])
+  const before = all()
+  assert.equal(T.resultsOf(c.get('i')).length, 2)
+  c.engine.showResult('i', 0)
+  c.engine.showResult('i', 1)
+  assert.equal(all(), before)
 })
 
 test('random canvases with failures and questions for a person: a video is never made from a picture that is still open', async () => {
