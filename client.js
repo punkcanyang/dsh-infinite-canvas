@@ -4221,7 +4221,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           }
           if (clash && !leaving) return false;
           const own = changesIn(base, now, true);
-          if (sure && own.any && onlyFetched(own) && !leaving && !fetched) { clearTimeout(timer); timer = setTimeout(() => flush({ fetched: true }), FETCHED.wait); return false; }
+          if ((sure || !owned) && own.any && onlyFetched(own) && !leaving && !fetched) { clearTimeout(timer); timer = setTimeout(() => flush({ fetched: true }), FETCHED.wait); return false; }
           const mark = uid();
           const body = { doc: now, base: rev, mark, after: unanswered.length ? unanswered : undefined };
           // Nobody can be asked any more when the page closes, so the Host keeps this version beside the other one.
@@ -4272,7 +4272,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           check() {
             saving = saving.then(async () => {
               const { clash } = state.get();
-              if (!loaded || !rev || clash === 'changed' || (!clash && unanswered.length) || (!clash && engine.isRunning())) return;
+              if (!loaded || !rev || clash === 'changed' || (!clash && ((owned && unanswered.length) || engine.isRunning()))) return;
               const j = await boardApi(`/boards/${encodeURIComponent(at)}?have=${rev}`).catch((e) => e);
               if (!loaded || state.get().clash !== clash) return;
               if (j.status === 404) { meet('gone'); return; }
@@ -4356,6 +4356,49 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         saveTabs();
       }
 
+      /** What replaces, renames or removes an open canvas happens one after another: each of these takes a few requests. */
+      let acting = Promise.resolve();
+      const inTurn = (fn) => { const done = acting.then(fn); acting = done.catch(() => {}); return done; };
+
+      async function setBeside(id) {
+        const inst = instances.get(id);
+        const gone = inst.state.get().clash === 'gone';
+        const meta = await inst.copy(`${nameOfBoard(id)} ${t('copySuffix')}`);
+        instances.delete(id);
+        instances.set(meta.id, inst);
+        running.set((m) => { const { [id]: runs, ...rest } = m; return runs ? { ...rest, [meta.id]: runs } : rest; });
+        setMeta(meta);
+        tabs.set((s) => ({ open: s.open.flatMap((x) => (x === id ? (gone ? [meta.id] : [id, meta.id]) : [x])), active: meta.id }));
+        if (gone) { forget(id); refresh(); } // it may have been brought back since
+        saveTabs();
+        return meta.id;
+      }
+
+      /** Delete a canvas. It stays open as it is until everything in it has been saved, because a deleted canvas can be restored. */
+      async function putAway(id) {
+        let inst = instances.get(id);
+        for (let i = 0; inst && i < 5; i += 1) { // once more for what was typed meanwhile
+          const seen = inst.store.get();
+          await inst.flush();
+          if (instances.get(id) === inst && inst.store.get() === seen) break;
+          inst = instances.get(id);
+        }
+        if (inst && inst.unsaved()) {
+          if (!inst.state.get().clash) throw new Error(tf(t, 'saveFailed', { msg: t('saveUnclear') }));
+          // The one in the folder is another one: both are kept among the deleted.
+          const { active } = tabs.get();
+          const beside = await setBeside(id);
+          tabs.set((s) => (s.open.includes(active) ? { ...s, active } : s));
+          await putAway(beside);
+          inst = instances.get(id);
+        }
+        instances.delete(id); // before the tab closes, so closing does not save it
+        close(id);
+        if (inst) { await inst.flush(); await inst.drop(); }
+        await boardApi(`/boards/${id}/delete`, {});
+        forget(id);
+      }
+
       async function docOf(id) {
         const inst = instances.get(id);
         if (inst && inst.state.get().status === 'ready') return inst.store.get();
@@ -4376,41 +4419,13 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           const from = library.get().boards.find((b) => b.id === id);
           return create(withoutRuns(copy), `${from ? from.name : t('boardName')} ${t('copySuffix')}`);
         },
-        async remove(id) {
-          if (instances.has(id)) await instances.get(id).flush();
-          const inst = instances.get(id);
-          // What could not be saved would be missing when the canvas is restored.
-          if (inst && inst.unsaved() && !inst.state.get().clash) throw new Error(tf(t, 'saveFailed', { msg: t('saveUnclear') }));
-          instances.delete(id); // before the tab closes, so closing does not save it
-          close(id);
-          if (inst) {
-            await inst.flush(); // as it stands, because a deleted canvas can be restored
-            if (inst.unsaved() && inst.state.get().clash) { // the one in the folder is another one: both are kept among the deleted
-              const meta = await inst.copy(`${nameOfBoard(id)} ${t('copySuffix')}`);
-              await boardApi(`/boards/${meta.id}/delete`, {});
-            }
-            await inst.drop();
-          }
-          forget(id);
-          await boardApi(`/boards/${id}/delete`, {});
-          await loadTrash();
-        },
+        remove: (id) => inTurn(async () => { await putAway(id); await loadTrash(); }),
         /** Somebody else changed or deleted this canvas: what this window has goes on as a canvas of its own, with whatever it is running. */
-        async keepMine(id) {
-          const inst = instances.get(id);
-          const gone = inst.state.get().clash === 'gone';
-          const meta = await inst.copy(`${nameOfBoard(id)} ${t('copySuffix')}`);
-          instances.delete(id);
-          instances.set(meta.id, inst);
-          running.set((m) => { const { [id]: runs, ...rest } = m; return runs ? { ...rest, [meta.id]: runs } : rest; });
-          setMeta(meta);
-          tabs.set((s) => ({ open: s.open.flatMap((x) => (x === id ? (gone ? [meta.id] : [id, meta.id]) : [x])), active: meta.id }));
-          if (gone) { forget(id); refresh(); } // it may have been brought back since
-          saveTabs();
-        },
+        keepMine: (id) => inTurn(async () => { if (instances.has(id)) await setBeside(id); }),
         /** Let go of what this window has, in favour of what is in the folder. */
-        async takeTheirs(id) {
+        takeTheirs: (id) => inTurn(async () => {
           const inst = instances.get(id);
+          if (!inst) return;
           const { clash } = inst.state.get();
           const j = await boardApi(`/boards/${encodeURIComponent(id)}`).catch((e) => {
             if (e.status === 404 && clash === 'gone') return null;
@@ -4419,22 +4434,22 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           });
           if (!j) { instances.delete(id); inst.drop(); close(id); forget(id); return; }
           renew(inst, id, j);
-        },
+        }),
         checkAll() { for (const inst of instances.values()) inst.check(); },
         unsaved: () => [...instances.values()].some((inst) => inst.unsaved()),
         /** Bring a deleted canvas back and open it. */
-        async restore(file, name) {
+        restore: (file, name) => inTurn(async () => {
           const { meta } = await boardApi('/trash/restore', { file, name });
           setMeta(meta); // what is kept beside it is called after it
           // As this window knew it before another one deleted it. What it has of its own goes on as a canvas beside the restored one.
-          if (instances.has(meta.id) && instances.get(meta.id).busyHere()) await this.keepMine(meta.id);
+          if (instances.has(meta.id) && instances.get(meta.id).busyHere()) await setBeside(meta.id);
           const old = instances.get(meta.id);
           instances.delete(meta.id);
           if (old) await old.drop();
           setMeta(meta);
           open(meta.id);
           await loadTrash();
-        },
+        }),
         async exportBoard(id) {
           const name = nameOfBoard(id);
           const blob = new Blob([JSON.stringify({ kind: 'dsh-infinite-canvas', name, doc: withoutRuns(await docOf(id)) }, null, 2)], { type: 'application/json' });

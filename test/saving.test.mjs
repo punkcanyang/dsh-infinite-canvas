@@ -562,3 +562,88 @@ test('what undo brought back is also kept when the canvas was deleted elsewhere 
     }
   }
 })
+
+test('under a banner too, a canvas that cannot be deleted stays as it is, with what was typed', async () => {
+  for (const why of ['changed', 'gone']) {
+    const id = `ban-${why}`
+    let bad = false
+    await api(`/boards/${id}`, { name: id, doc: doc(note('n', '0')) })
+    const a = openWindow({ before: (c) => { if (bad && c.body) return new Response('{"error":"ENOSPC"}', { status: 500 }) } }); const b = openWindow()
+    const [ia, ib] = [await a.open(id), await b.open(id)]
+    if (why === 'changed') { b.write(ib, 'n', 'b'); await ib.flush() } else await b.boards.remove(id)
+    a.write(ia, 'n', 'an hour of work'); await ia.flush(); assert.equal(clash(ia), why)
+    bad = true; await assert.rejects(a.boards.remove(id))
+    assert.deepEqual([a.boards.tabs.get().open.includes(id), a.boards.instance(id) === ia, clash(ia), a.boards.unsaved(), textsOf(ia.store.get())[0]], [true, true, why, true, 'an hour of work'])
+    bad = false; await a.boards.remove(id)
+    assert.ok(!a.boards.tabs.get().open.includes(id) && !(await listed()).some((x) => x.name.startsWith(id)))
+    const trashed = (await api('/trash')).boards.filter((x) => x.name.startsWith(id)).map((x) => textsOf(JSON.parse(fs.readFileSync(path.join(dir, '.trash', x.file), 'utf8')))[0])
+    assert.ok(trashed.includes('an hour of work') && trashed.includes(why === 'changed' ? 'b' : '0'), trashed.join())
+  }
+})
+
+test('a copy that is safe but cannot be put away stays in the list', async () => {
+  const { a, b, ia, ib } = await two('ban-half', note('n', '0'))
+  b.write(ib, 'n', 'b'); await ib.flush(); a.write(ia, 'n', 'mine'); await ia.flush()
+  a.net.before = (c) => { if (/\/delete$/.test(c.path)) throw new TypeError('network') }
+  await assert.rejects(a.boards.remove('ban-half'))
+  const kept = a.boards.library.get().boards.find((x) => x.name.startsWith('ban-half '))
+  assert.deepEqual(textsOf(onDisk(`${kept.id}.json`)), ['mine'])
+})
+
+test('while saves fail, a window that only looks on does not get ahead of the one with the text', async () => {
+  let full = true
+  const net = () => ({ before: (c) => arrives(c) || (full && c.body ? new Response('{"error":"ENOSPC"}', { status: 500 }) : null) })
+  await api('/boards/full', { name: 'full', doc: doc(note('n', '0'), JOB) })
+  const [a, b] = [openWindow(net()), openWindow(net())]
+  a.T.FETCHED.wait = 1e6; b.T.FETCHED.wait = 1e6
+  const [ia, ib] = [await a.open('full'), await b.open('full')]
+  for (const i of [ia, ib]) await until(() => (i.store.get().notes[1].outputs.video || {}).url)
+  await ib.flush({ fetched: true }) // its turn came while nothing could be saved
+  const sent = b.saves().length
+  a.write(ia, 'n', 'typed'); await ia.flush(); await tick(60)
+  assert.equal(b.saves().length, sent)
+  full = false; await ib.flush(); await ia.flush()
+  assert.deepEqual([clash(ia), textsOf(onDisk('full.json'))[0]], [null, 'typed'])
+  await b.boards.instance('full').check() // and it takes over what was typed
+  assert.equal(textsOf(b.boards.instance('full').store.get())[0], 'typed')
+  a.boards.disposeAll(); b.boards.disposeAll()
+})
+
+test('keeping one\'s own version while the canvas is being deleted leaves no tab that cannot save', async () => {
+  for (const second of ['keepMine', 'takeTheirs']) {
+    const { a, b, ia, ib } = await two(`both-${second}`, note('n', '0'))
+    b.write(ib, 'n', 'b'); await ib.flush(); a.write(ia, 'n', 'mine'); await ia.flush()
+    a.net.before = async (c) => { if (c.body) await tick(8) }
+    await Promise.all([a.boards.remove(`both-${second}`), a.boards[second](`both-${second}`)])
+    for (const id of a.boards.tabs.get().open.filter((x) => x.startsWith('both-') || !/^[a-z]+-/.test(x))) {
+      const inst = a.boards.instance(id); await until(() => inst.state.get().status !== 'loading')
+      a.write(inst, 'n', 'typed after'); await inst.flush()
+      assert.deepEqual(textsOf(onDisk(`${id}.json`)), ['typed after'])
+    }
+    const texts = fs.readdirSync(path.join(dir, '.trash')).filter((f) => !f.endsWith('.meta.json')).map((f) => fs.readFileSync(path.join(dir, '.trash', f), 'utf8'))
+    assert.ok(texts.some((x) => x.includes('"mine"')))
+  }
+})
+
+test('what is typed while a canvas is being deleted is not lost when that fails', async () => {
+  for (const how of ['plain', 'banner']) {
+    const { a, b, ia, ib } = await two(`late-${how}`, note('n', '0'))
+    if (how === 'banner') { b.write(ib, 'n', 'b'); await ib.flush() }
+    a.write(ia, 'n', 'one'); if (how === 'banner') await ia.flush()
+    let saves = 0
+    a.net.before = async (c) => { if (c.body && c.body.doc) { saves += 1; if (saves > 1) throw new TypeError('network'); await tick(5); a.write(ia, 'n', 'two') } }
+    await assert.rejects(a.boards.remove(`late-${how}`))
+    const open = a.boards.tabs.get().open.filter((x) => a.boards.instance(x) === ia)
+    assert.deepEqual([open.length, textsOf(ia.store.get())[0], a.boards.unsaved()], [1, 'two', true], how)
+    a.net.before = null; await ia.flush(); assert.equal(textsOf(onDisk(`${open[0]}.json`))[0], 'two')
+  }
+})
+
+test('deleting a canvas with a banner leaves the tab in front where it is', async () => {
+  const { a, b, ia, ib } = await two('front', note('n', '0'))
+  await api('/boards/front-2', { name: 'front-2', doc: doc(note('n', 'x')) }); await a.boards.refresh(); await a.open('front-2')
+  b.write(ib, 'n', 'b'); await ib.flush(); a.write(ia, 'n', 'mine'); await ia.flush(); assert.equal(clash(ia), 'changed')
+  await a.boards.remove('front')
+  assert.equal(a.boards.tabs.get().active, 'front-2')
+  assert.ok(!a.boards.tabs.get().open.includes('front') && a.boards.instance('front-2').state.get().status === 'ready')
+})
