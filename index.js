@@ -5,7 +5,7 @@
  * module (text, decision, image, video, speech, transcription, embedding,
  * rerank, upload). Model calls go to an OpenAI-compatible gateway (Magpie by
  * default); generated and uploaded media are stored on disk and served back
- * from /api/infinite-canvas/media/<name>.
+ * from /api/infinite-canvas/media/<name>. Films are cut on this machine; see film.js.
  *
  * Two rules protect the user's money:
  * - a model reply that cannot be parsed is an error, never a score or a choice;
@@ -21,6 +21,7 @@ import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { createFilms } from './film.js'
 
 export const inject = ['webServer']
 
@@ -29,6 +30,7 @@ const MIME = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
   mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
   mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', ogg: 'audio/ogg', oga: 'audio/ogg', flac: 'audio/flac', aac: 'audio/aac', weba: 'audio/webm', aiff: 'audio/aiff',
+  srt: 'text/plain; charset=utf-8',
 }
 const EXT_BY_MIME = Object.fromEntries(Object.entries(MIME).map(([ext, mime]) => [mime, ext]))
 const TTS_SUGGESTIONS = ['openai/gpt-4o-mini-tts', 'openai/tts-1', 'openai/tts-1-hd', 'groq/playai-tts']
@@ -63,6 +65,15 @@ function sniffExt(buf, contentType) {
   if (buf.length > 4 && buf.toString('ascii', 0, 4) === 'OggS') return 'ogg'
   if (buf.length > 4 && buf.toString('ascii', 0, 4) === 'fLaC') return 'flac'
   const mime = (contentType || '').split(';')[0].trim()
+  const sound = mime.startsWith('audio/')
+  if (buf.length > 12 && buf.toString('ascii', 0, 4) === 'FORM' && /^AIF[FC]$/.test(buf.toString('ascii', 8, 12))) return 'aiff'
+  if (buf.length > 12 && buf.toString('ascii', 4, 8) === 'ftyp') {
+    const brand = buf.toString('ascii', 8, 12)
+    if (/^(hei|hev|mif|msf|avif|avis)/.test(brand)) return 'bin' // pictures in the same kind of file
+    return sound || /^M4[AB]/.test(brand) ? 'm4a' : brand === 'qt  ' ? 'mov' : 'mp4'
+  }
+  if (buf.length > 12 && /^(moov|mdat|wide|free|skip|pnot)$/.test(buf.toString('ascii', 4, 8))) return sound ? 'm4a' : 'mov' // QuickTime from before it said so
+  if (buf.length > 4 && buf.readUInt32BE(0) === 0x1a45dfa3) return buf.includes('webm') ? (sound ? 'weba' : 'webm') : 'bin'
   return EXT_BY_MIME[mime] || 'bin'
 }
 
@@ -253,7 +264,8 @@ export function isInternalAddress(ip) {
 }
 
 const MAX_IMAGE = 50 * 1024 * 1024
-const DEFAULT_LIMITS = { text: 4, image: 2, video: 1 }
+const MAX_UPLOAD = 4 * 1024 * 1024 * 1024
+const DEFAULT_LIMITS = { text: 4, image: 2, video: 1, render: 1 }
 
 export function apply(ctx, config = {}) {
   const base = String(config.baseURL || 'http://127.0.0.1:3425').replace(/\/+$/, '')
@@ -717,7 +729,7 @@ export function apply(ctx, config = {}) {
 
   async function transcribe(res, body, signal) {
     if (!body.model || !body.audio) return sendJson(res, 400, { error: 'model and audio are required' })
-    const { file } = await readMedia(body.audio)
+    const file = mediaPath(body.audio)
     sendJson(res, 200, { text: await transcribeFile(body.model, file, body, signal) })
   }
 
@@ -778,17 +790,35 @@ export function apply(ctx, config = {}) {
 
   // ------------------------------------------------------------ uploads and media
 
-  async function upload(res, body) {
-    const data = String(body.data || '')
-    if (!data) return sendJson(res, 400, { error: 'data is required' })
-    const buf = Buffer.from(data.replace(/^data:[^,]*,/, ''), 'base64')
-    let ext = sniffExt(buf, body.mime)
-    if (ext === 'bin') {
-      const fromName = String(body.name || '').split('.').pop().toLowerCase()
-      ext = MIME[fromName] ? fromName : (String(body.mime || '').includes('webm') ? 'webm' : 'bin')
-    }
-    if (!MIME[ext]) return sendJson(res, 415, { error: `Unsupported file type: ${body.mime || body.name || ext}` })
-    sendJson(res, 200, { url: await saveMedia(buf, ext), mime: MIME[ext] })
+  /** A file from the page, written to disk as it comes in, so its size does not matter to dsh. What it is follows from its first bytes, never from its name. */
+  async function upload(req, res, signal) {
+    const tooLarge = () => Object.assign(new Error('The file is too large'), { status: 413, code: 'too-large' })
+    if (Number(req.headers['content-length']) > MAX_UPLOAD) throw tooLarge()
+    await fsp.mkdir(mediaDir, { recursive: true })
+    const part = join(mediaDir, `upload-${randomUUID()}.part`)
+    let head = Buffer.alloc(0)
+    let size = 0
+    try {
+      await pipeline(req, async function* (source) {
+        for await (const chunk of source) {
+          size += chunk.length
+          if (size > MAX_UPLOAD) throw tooLarge()
+          if (head.length < 64) head = Buffer.concat([head, chunk]).subarray(0, 64)
+          yield chunk
+        }
+      }, createWriteStream(part), { signal })
+      if (!size) return sendJson(res, 400, { error: 'The file is empty' })
+      const ext = sniffExt(head, req.headers['content-type'])
+      // A type taken from the page's word alone is not enough for files that ffmpeg will open.
+      if (!MIME[ext] || ext === 'srt' || sniffExt(head) === 'bin') return sendJson(res, 415, { error: 'This kind of file is not supported', code: 'unsupported' })
+      if (MIME[ext].startsWith('video/')) {
+        const found = await films.probe(part, signal).catch((error) => { if (signal.aborted || error.code !== 'no-ffmpeg') throw error; return null })
+        if (found && found.video === null) return sendJson(res, 415, { error: 'This file has no picture', code: 'no-picture' })
+      }
+      const name = newName(ext)
+      await fsp.rename(part, join(mediaDir, name))
+      sendJson(res, 200, { url: mediaUrl(name), mime: MIME[ext] })
+    } finally { await fsp.rm(part, { force: true }).catch(() => {}) }
   }
 
   async function serveMedia(req, res, name) {
@@ -873,7 +903,7 @@ export function apply(ctx, config = {}) {
   /** What the model is shown of a video: frames, loudness and a transcript. */
   async function videoMaterial(body, signal) {
     const count = Math.min(24, Math.max(1, Math.round(Number(body.frames) || 8)))
-    const { file } = await readMedia(body.video)
+    const file = mediaPath(body.video)
     const meta = await probeVideo(file, signal)
     if (!meta.duration) throw Object.assign(new Error('Could not read the video duration'), { status: 422 })
     const frames = await extractFrames(file, meta.duration, count, signal)
@@ -931,7 +961,7 @@ export function apply(ctx, config = {}) {
   async function imageMaterial(body, signal) {
     const picture = await dataUrl(body.image)
     const sized = body.want && body.want.ratio
-    const { width = 0, height = 0 } = sized ? await probeVideo((await readMedia(body.image)).file, signal, true) : {}
+    const { width = 0, height = 0 } = sized ? await probeVideo(mediaPath(body.image), signal, true) : {}
     const system = [
       'You are a strict quality reviewer for AI-generated images.',
       'You see one image.',
@@ -971,6 +1001,32 @@ export function apply(ctx, config = {}) {
       suggestions: value ? value.suggestions : '',
       ...seen,
     })
+  }
+
+  // ------------------------------------------------------------ films
+
+  const films = createFilms({ ffmpeg, ffprobe, mediaDir, mediaPath, mediaUrl })
+
+  /** Cutting a long film takes minutes, so the answer starts at once: a line of JSON for each step forward, then one with the film or with what went wrong. */
+  async function compose(res, body, signal) {
+    const line = (o) => { if (!res.writableEnded && !res.destroyed) res.write(`${JSON.stringify(o)}\n`) }
+    let told = -1
+    let work
+    const tell = (x) => {
+      const progress = Math.floor(x * 100)
+      if (progress <= told) return
+      told = progress
+      if (!res.headersSent) res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' })
+      line({ progress })
+    }
+    try { work = await films.compose(body, tell, signal) } catch (error) {
+      if (!res.headersSent || signal.aborted) throw error
+      line(failure(error))
+      return res.end()
+    }
+    if (!res.headersSent) return sendJson(res, 200, { film: work })
+    line({ film: work })
+    res.end()
   }
 
   // ------------------------------------------------------------ saved canvases
@@ -1128,8 +1184,11 @@ export function apply(ctx, config = {}) {
     '/embed': (req, res, body, signal) => embed(res, body, signal),
     '/rerank': (req, res, body, signal) => rerank(res, body, signal),
     '/review': (req, res, body, signal) => review(res, body, signal),
-    '/upload': (req, res, body) => upload(res, body),
+    '/compose': (req, res, body, signal) => compose(res, body, signal),
+    '/frame': async (req, res, body, signal) => sendJson(res, 200, await films.frame(body, signal)),
   }
+
+  const failure = (error) => ({ error: String((error && error.message) || error), code: (error && typeof error.code === 'string' && error.status && error.code) || undefined })
 
   async function handler(req, res) {
     // When the page goes away, whatever it was waiting for is cancelled upstream too.
@@ -1152,15 +1211,19 @@ export function apply(ctx, config = {}) {
         if (boardOp[2]) return await deleteBoard(res, boardOp[1])
         return await saveBoard(res, boardOp[1], await readJson(req, 20 * 1024 * 1024))
       }
-      if (method === 'POST' && POST_ROUTES[sub]) {
+      if (method === 'POST' && sub === '/upload') {
         if (!sameOrigin(req)) return sendJson(res, 403, { error: 'forbidden' })
-        const body = await readJson(req, sub === '/upload' ? 60 * 1024 * 1024 : 4 * 1024 * 1024)
+        return await upload(req, res, gone.signal)
+      }
+      if (method === 'POST' && Object.hasOwn(POST_ROUTES, sub)) {
+        if (!sameOrigin(req)) return sendJson(res, 403, { error: 'forbidden' })
+        const body = await readJson(req, 4 * 1024 * 1024)
         return await POST_ROUTES[sub](req, res, body, gone.signal)
       }
       sendJson(res, 404, { error: 'not found' })
     } catch (error) {
       if (gone.signal.aborted || (error && error.name === 'AbortError')) { if (!res.writableEnded) res.end(); return }
-      sendJson(res, (error && error.status) || 500, { error: String((error && error.message) || error), code: (error && typeof error.code === 'string' && error.status && error.code) || undefined })
+      sendJson(res, (error && error.status) || 500, { ...failure(error), seconds: (error && error.seconds) || undefined })
     }
   }
 

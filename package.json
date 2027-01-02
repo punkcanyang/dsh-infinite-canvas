@@ -22,6 +22,7 @@
   },
   "files": [
     "index.js",
+    "film.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",

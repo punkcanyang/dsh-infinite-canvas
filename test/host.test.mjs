@@ -215,7 +215,7 @@ test('leaving the page cancels an image upstream and stores nothing', async () =
 
 test('limits come from the configuration, and bad values fall back', async () => {
   reset(); gate = (call, req, res) => send(res, { data: [] })
-  assert.deepEqual((await get('/models')).limits, { text: 4, image: 3, video: 1 })
+  assert.deepEqual((await get('/models')).limits, { text: 4, image: 3, video: 1, render: 1 })
 })
 
 test('writes from other sites are refused', async () => {
