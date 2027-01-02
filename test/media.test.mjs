@@ -212,3 +212,25 @@ test('a canvas that is out of reach keeps everything where it is, until it is de
   assert.deepEqual((await k.get('/media')).items.map((x) => x.state).sort(), ['unused', 'used'])
   assert.ok(fs.existsSync(`${far}.away`))
 })
+
+test('canvases of earlier versions keep the day they were made, so their old media raise no doubt', async () => {
+  const k = await computer('old')
+  const made = Date.now() - 240 * 36e5
+  for (const id of ['o1', 'o2']) fs.writeFileSync(path.join(k.boardsDir, `${id}.json`), JSON.stringify(doc(image('i', 'in.png'))))
+  fs.writeFileSync(path.join(k.boardsDir, 'index.json'), JSON.stringify({ version: 1, boards: ['o1', 'o2'].map((id) => ({ id, name: id, createdAt: made, updatedAt: made, nodes: 1, edges: 0 })) }))
+  k.put('in.png', PNG(1)); k.put('left.png', PNG(2), 30)
+  const dates = async () => (await k.get('/boards')).boards.map((x) => x.createdAt)
+  assert.deepEqual(await dates(), [made, made])
+  await k.post('/boards/o1', { view: { x: 9, y: 9, scale: 1 } })
+  const o2 = await k.get('/boards/o2'); assert.equal((await k.post('/boards/o2', { doc: doc({ id: 't', type: 'note', text: 'x', x: 0, y: 0, w: 9, h: 9 }, image('i', 'in.png')), base: o2.rev })).status, 200)
+  assert.deepEqual([await dates(), (await k.get('/media')).doubtful], [[made, made], false])
+  await k.post('/boards/o1/delete', {}); await k.post('/trash/restore', { file: (await k.get('/trash')).boards[0].file })
+  assert.deepEqual(await dates(), [made, made])
+})
+
+test('a dead link among the deleted canvases does not stand in the way', async () => {
+  const k = await computer('dead')
+  await k.post('/boards/x', { doc: doc(image('i', 'x.png')) }); k.put('x.png', PNG(1)); k.put('y.png', PNG(2))
+  fs.mkdirSync(path.join(k.boardsDir, '.trash'), { recursive: true }); fs.symlinkSync('nowhere.json', path.join(k.boardsDir, '.trash', `z-${Date.now()}.json`))
+  assert.deepEqual((await k.get('/media')).items.map((x) => x.state).sort(), ['unused', 'used'])
+})

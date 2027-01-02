@@ -2916,6 +2916,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
 
     function UploadField({ spec, node, engine, t }) {
       const p = node.params || {};
+      const [awaitingMic, setAwaitingMic] = useState(false);
       const letGo = useRef(null);
       const here = useRef(true);
       const fileRef = useRef(null);
@@ -2946,6 +2947,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       const toggleRecord = async () => {
         if (recording && recRef.current) { recRef.current.stop(); return; }
         keep();
+        setAwaitingMic(true);
         try {
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
           const off = () => stream.getTracks().forEach((tr) => tr.stop());
@@ -2964,7 +2966,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           try { rec.start(); } catch (e) { off(); throw e; }
           recRef.current = rec;
           setRecording(true);
-        } catch (e) { free(); setError(tf(t, 'micError', { msg: String(e.message || e) })); }
+        } catch (e) { free(); setError(tf(t, 'micError', { msg: String(e.message || e) })); } finally { setAwaitingMic(false); }
       };
       useEffect(() => {
         here.current = true;
@@ -2979,8 +2981,8 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
             : spec.media === 'video' ? h('video', { src: p.url, controls: true, playsInline: true, preload: 'metadata' }) : h('audio', { src: p.url, controls: true, preload: 'metadata' })) : null,
         h('div', { className: 'dic-row' },
           h('input', { ref: fileRef, type: 'file', accept: spec.accept, style: { display: 'none' }, onChange: onFile }),
-          h('button', { type: 'button', className: 'dic-ghost', disabled: busy || recording, onClick: () => { if (fileRef.current) { keep(); fileRef.current.click(); } } }, busy ? t('uploading') : (p.url ? t('replace') : t('upload'))),
-          spec.record ? h('button', { type: 'button', className: 'dic-ghost' + (recording ? ' dic-rec' : ''), disabled: busy, onClick: toggleRecord }, recording ? t('stopRecord') : t('record')) : null,
+          h('button', { type: 'button', className: 'dic-ghost', disabled: busy || recording || awaitingMic, onClick: () => { if (fileRef.current) { keep(); fileRef.current.click(); } } }, busy ? t('uploading') : (p.url ? t('replace') : t('upload'))),
+          spec.record ? h('button', { type: 'button', className: 'dic-ghost' + (recording ? ' dic-rec' : ''), disabled: busy || awaitingMic, onClick: toggleRecord }, recording ? t('stopRecord') : t('record')) : null,
           p.name ? h('span', { className: 'dic-meta', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 120 } }, p.name) : null),
         error ? h('div', { className: 'dic-err' }, error) : null);
     }
@@ -4168,6 +4170,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         let base = null; // the canvas when this window and the Host last agreed on it
         let rev; // what the Host calls that version
         let unanswered = []; // saves that went out and were not answered: one of them may be what the Host has now
+        let owned = false; // whether one of those held work of this window's own
         let failed = false;
         let ran = false;
         const awaited = new Set(); // nodes whose video was already under way when this window opened the canvas
@@ -4176,7 +4179,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const onlyFetched = ({ ids, links }) => { const { undo, redo } = engine.history.can(); return !links && !ran && !undo && !redo && ids.every((x) => awaited.has(x)); };
         const ownWork = () => { const made = changesIn(base, store.get(), true); return made.any && !onlyFetched(made); };
         /** Whether something would be lost if this window let go of the canvas as it has it. */
-        const busyHere = () => engine.isRunning() || engine.holds() || unanswered.length > 0 || ownWork();
+        const busyHere = () => engine.isRunning() || engine.holds() || (owned && unanswered.length > 0) || ownWork();
         const later = (ms) => { clearTimeout(timer); timer = setTimeout(flush, ms); };
         const meet = (code) => {
           const clash = code === 'gone' ? 'gone' : 'changed';
@@ -4218,12 +4221,13 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           }
           if (clash && !leaving) return false;
           const own = changesIn(base, now, true);
-          if (own.any && onlyFetched(own) && !leaving && !fetched) { clearTimeout(timer); timer = setTimeout(() => flush({ fetched: true }), FETCHED.wait); return false; }
+          if (sure && own.any && onlyFetched(own) && !leaving && !fetched) { clearTimeout(timer); timer = setTimeout(() => flush({ fetched: true }), FETCHED.wait); return false; }
           const mark = uid();
           const body = { doc: now, base: rev, mark, after: unanswered.length ? unanswered : undefined };
           // Nobody can be asked any more when the page closes, so the Host keeps this version beside the other one.
-          if (leaving && (ownWork() || !sure)) body.copyAs = `${nameOfBoard(at)} ${t('unsavedCopy')}`;
+          if (leaving && (ownWork() || (owned && !sure))) body.copyAs = `${nameOfBoard(at)} ${t('unsavedCopy')}`;
           const open = unanswered;
+          owned = (owned && !sure) || ownWork();
           unanswered = [...open, mark].slice(-20);
           try {
             const j = await boardApi(`/boards/${at}`, body, { leaving });
@@ -4234,7 +4238,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
             return true;
           } catch (e) {
             if (!loaded) return false;
-            if (e.code === 'changed' || e.code === 'gone') { unanswered = e.code === 'gone' ? [] : open; await differs(e.code); return false; } // a refusal is an answer, for this save
+            if (e.code === 'changed' || e.code === 'gone') { unanswered = open; await differs(e.code); return false; } // a refusal is an answer, for this save
             failed = true;
             toastStore.set({ msg: tf(t, 'saveFailed', { msg: e.message }) });
             later(5000);
@@ -4262,13 +4266,13 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const inst = {
           key: `i${serial += 1}`, state, store, toastStore, engine, flush,
           /** Whether something here would be lost if the window closed now. */
-          unsaved: () => loaded && (failed || !!state.get().clash) && (ownWork() || unanswered.length > 0),
+          unsaved: () => loaded && (failed || !!state.get().clash) && (ownWork() || (owned && unanswered.length > 0)),
           busyHere: () => loaded && busyHere(),
           /** After this window was away: take over what has been changed elsewhere, if nothing has been changed here. */
           check() {
             saving = saving.then(async () => {
               const { clash } = state.get();
-              if (!loaded || !rev || clash === 'changed' || unanswered.length || (!clash && engine.isRunning())) return;
+              if (!loaded || !rev || clash === 'changed' || (!clash && unanswered.length) || (!clash && engine.isRunning())) return;
               const j = await boardApi(`/boards/${encodeURIComponent(at)}?have=${rev}`).catch((e) => e);
               if (!loaded || state.get().clash !== clash) return;
               if (j.status === 404) { meet('gone'); return; }

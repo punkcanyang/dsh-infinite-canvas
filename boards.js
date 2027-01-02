@@ -147,7 +147,8 @@ export function createBoards({ boardsDir }) {
     await writeIndex(entry ? [...rest, entry] : rest, damaged)
     return entry && shown(entry)
   }
-  const nameOf = async (found) => entryOf(found, entryFor((await readIndex()).boards, found.file)).name
+  /** What goes along with a canvas when it is saved. Versions before 2.11 kept it in the list only. */
+  const keptOf = async (found) => { const { name, createdAt } = entryOf(found, entryFor((await readIndex()).boards, found.file)); return { name, createdAt } }
 
   /** Every canvas in the folder. Files that have not changed since they were last read are not read again. */
   const list = () => inTurn(async () => {
@@ -206,7 +207,8 @@ export function createBoards({ boardsDir }) {
       const order = isObject(body.order) ? body.order : {}
       const doc = isObject(body.view) ? { ...found.doc, view: body.view, notes: found.doc.notes.map((n) => (isObject(n) && Object.hasOwn(order, n.id) && Number.isFinite(order[n.id]) ? { ...n, z: order[n.id] } : n)) } : found.doc
       if (!named && doc === found.doc) return answer(400, { error: 'nothing to save' })
-      return store(file, { doc, name: named || await nameOf(found), createdAt: found.createdAt || Math.round(found.born), mark: found.mark })
+      const kept = await keptOf(found)
+      return store(file, { doc, name: named || kept.name, createdAt: kept.createdAt, mark: found.mark })
     }
     const { name: _, createdAt: __, mark: ___, ...doc } = body.doc
     const mark = typeof body.mark === 'string' ? body.mark.slice(0, 40) : undefined
@@ -214,8 +216,8 @@ export function createBoards({ boardsDir }) {
     const ownWork = !!theirs && !!found.mark && Array.isArray(body.after) && body.after.includes(found.mark)
     const free = found ? !!theirs && (theirs === body.base || theirs === versionOf(doc) || ownWork) : !body.base
     if (free) {
-      const old = found || {}
-      return store(file, { doc, name: named || (found ? await nameOf(found) : 'Canvas'), createdAt: old.createdAt || Math.round(old.born || Date.now()), mark })
+      const kept = found ? await keptOf(found) : { name: 'Canvas', createdAt: Date.now() }
+      return store(file, { doc, name: named || kept.name, createdAt: kept.createdAt, mark })
     }
     if (cleanName(body.copyAs)) {
       const to = `${randomUUID()}.json`
@@ -259,9 +261,9 @@ export function createBoards({ boardsDir }) {
     const found = await Promise.all(names.map(async (file) => {
       const m = TRASHED.exec(file)
       if (!m) return null
-      const entry = { file, deletedAt: Number(m[2]), createdAt: Number(m[2]) }
       const kept = await fsp.readFile(metaFile(file), 'utf8').then(JSON.parse).catch(() => null)
-      if (kept && cleanName(kept.name)) return { ...entry, createdAt: Number(kept.createdAt) || entry.createdAt, name: cleanName(kept.name), nodes: Number(kept.nodes) || 0 }
+      const entry = { file, deletedAt: Number(m[2]), createdAt: Number(kept && kept.createdAt) || Number(m[2]) }
+      if (kept && cleanName(kept.name)) return { ...entry, name: cleanName(kept.name), nodes: Number(kept.nodes) || 0 }
       try { // deleted by an earlier version, which did not keep the name: tell it by its first note
         const { doc, name } = opened(parsed(await fsp.readFile(join(trashDir, file), 'utf8')))
         return { ...entry, name, hint: hintOf(doc), nodes: sizesOf(doc).nodes }
@@ -304,7 +306,7 @@ export function createBoards({ boardsDir }) {
         const text = await fsp.readFile(join(dir, file), 'utf8').catch(async (error) => {
           if (error.code === 'EISDIR') return null
           // Gone in the meantime. A link that is still there leads to a canvas that is out of reach just now.
-          if (error.code === 'ENOENT' && !await fsp.lstat(join(dir, file)).catch(() => null)) return null
+          if (error.code === 'ENOENT' && (deleted || !await fsp.lstat(join(dir, file)).catch(() => null))) return null
           throw error
         })
         if (text !== null) all.push({ file, id: deleted ? null : idOf(file), deleted, text })

@@ -518,3 +518,47 @@ test('a canvas whose last change cannot be saved is not deleted without it', asy
   const gone = (await api('/trash')).boards.find((x) => x.name === 'del-2')
   assert.deepEqual(textsOf(JSON.parse(fs.readFileSync(path.join(dir, '.trash', gone.file), 'utf8'))), ['an hour of work'])
 })
+
+test('a video that came in, and whose save failed once, blocks nothing and leaves no copy', async () => {
+  for (const how of ['delete', 'close']) {
+    const id = `once-${how}`
+    let bad = true
+    await api(`/boards/${id}`, { name: id, doc: doc(note('n', '0'), JOB) })
+    const w = openWindow({ before: (c) => { const v = arrives(c); if (v) return v; if (bad && c.body && c.body.doc) { bad = false; return new Response('{"error":"EIO"}', { status: 500 }) } } })
+    w.T.FETCHED.wait = 1e6
+    const inst = await w.open(id)
+    await until(() => (inst.store.get().notes[1].outputs.video || {}).url)
+    await inst.flush({ fetched: true }); assert.equal(bad, false)
+    if (how === 'delete') {
+      await w.boards.remove(id)
+      assert.equal(fs.existsSync(path.join(dir, `${id}.json`)), false)
+    } else {
+      const now = onDisk(`${id}.json`); now.notes[0].text = 'newer'; fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(now))
+      await inst.dispose()
+      assert.deepEqual((await listed()).filter((x) => x.name.startsWith(id)).map((x) => textsOf(onDisk(`${x.id}.json`))[0]), ['newer'])
+    }
+    w.boards.disposeAll()
+  }
+})
+
+test('what undo brought back is also kept when the canvas was deleted elsewhere meanwhile', async () => {
+  for (const how of ['restored', 'closed']) {
+    const id = `gone-${how}`
+    let phase = ''
+    await api(`/boards/${id}`, { name: id, doc: doc(note('n', 'good')) })
+    const a = openWindow({ before: (c) => { if (phase === 'down') throw new TypeError('network') }, after: (c) => { if (phase === 'lose' && c.body && c.body.doc) { phase = 'down'; throw new TypeError('network') } } }); const b = openWindow()
+    const ia = await a.open(id)
+    phase = 'lose'; a.write(ia, 'n', ''); await ia.flush(); ia.engine.undo()
+    await b.boards.start(); await b.boards.remove(id)
+    phase = ''; await ia.flush()
+    assert.deepEqual([clash(ia), a.boards.unsaved()], ['gone', true])
+    if (how === 'restored') {
+      await b.boards.restore((await api('/trash')).boards.find((x) => x.name === id).file, id)
+      await ia.check()
+      assert.deepEqual([clash(ia), textsOf(ia.store.get())[0], a.boards.instance(id) === ia], ['changed', 'good', true])
+    } else {
+      await ia.dispose()
+      assert.ok((await listed()).some((x) => x.name.startsWith(id) && textsOf(onDisk(`${x.id}.json`))[0] === 'good'))
+    }
+  }
+})
