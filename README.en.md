@@ -174,7 +174,7 @@ Each canvas is one JSON file in the save folder, and the Library shows what is i
 
 There are two kinds of export. Export JSON holds the canvas alone, so its pictures and videos are missing on any other computer. Export with media makes a zip; choose it under Import in the Library on the other computer and the media come along, and nodes that have finished don't need to run again.
 
-Media, at the top right of the Library, shows how large each file is and which canvas uses it. From there you can move files that no canvas uses to the system Trash. Files made within the last hour, files an open canvas may still need, and files used by recently deleted canvases stay where they are.
+Media, at the top right of the Library, shows how large each file is and which canvas uses it. From there you can move files that no canvas uses to the system Trash. Files made within the last hour, files an open canvas may still need, and files used by recently deleted canvases stay where they are. Only the current save folder is looked at, so if you have changed `boardsDir`, make sure your old canvases no longer need the files.
 
 ## Data and security
 
