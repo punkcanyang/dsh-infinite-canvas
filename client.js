@@ -1790,10 +1790,11 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const urls = urlsOf([(gen.outputs || {}).image]);
         if (urls.length > 1 && voters.length > 1 && !failed.length && !(shared && best.passes === voters.length)) {
           const count = (x, verdict) => x.said.filter((v) => v.verdict === verdict).length;
-          const open = urls.map((url) => ({ url, from: gen.outputs.image, made: gen.key, picks: new Map(voters.map((x) => [x.id, x.looked.find((v) => v.url === url && mediaId(v.from) === made && v.key)])) }))
-            .map((x) => ({ ...x, said: [...x.picks.values()] })).filter((x) => x.said.every(Boolean) && (!shared || (count(x, 'manual') && !count(x, 'fail'))));
-          const total = (x) => x.said.reduce((n, v) => n + (v.score || 0), 0);
           const refused = (x) => x.said.filter((v) => v.byHand && !v.pass).length; // by a person, which weighs more than any score
+          const turned = shared ? refused({ said: [...best.picks.values()] }) : 0;
+          const open = urls.map((url) => ({ url, from: gen.outputs.image, made: gen.key, picks: new Map(voters.map((x) => [x.id, x.looked.find((v) => v.url === url && mediaId(v.from) === made && v.key)])) }))
+            .map((x) => ({ ...x, said: [...x.picks.values()] })).filter((x) => x.said.every(Boolean) && (!shared || (count(x, 'manual') && !count(x, 'fail')) || refused(x) < turned));
+          const total = (x) => x.said.reduce((n, v) => n + (v.score || 0), 0);
           const more = (x, y) => refused(x) - refused(y) || count(x, 'fail') - count(y, 'fail') || count(y, 'pass') - count(x, 'pass') || total(y) - total(x);
           if (open.length) {
             const ask = open.reduce((x, y) => (more(x, y) > 0 ? y : x));
@@ -1826,7 +1827,10 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const url = led ? chosenOf(gen) : node.outputs.__review.url;
         if (!led) update(src, { pick: { url } });
         const v = versionsOf(node).find((x) => x.url === url && x.key);
-        if (v && node.outputs.__review.url !== url && !d.notes.some((n) => isReview(n) && reviewsAbove(d, all, n.id).some((x) => x.id === id) && !later(n.id))) update(id, (n) => withVersion(n, v));
+        const readers = d.notes.filter((n) => isReview(n) && reviewsAbove(d, all, n.id).some((x) => x.id === id));
+        if (!v || node.outputs.__review.url === url || (isOpen(gen) && readers.some((n) => !later(n.id) && all.get(n.id).holds))) return; // a person's choice is followed in any case
+        update(id, (n) => withVersion(n, v));
+        for (const n of readers) if (standing(store.get()).get(n.id).holds) follow(n.id, later); // its earlier answer is to this report
       }
       /** A review that is linked again, or came back with an undo, may stand for another picture than the one that has been chosen since. And before a run (`before`): one that held the choice up may be gone. */
       function rejoin(before) {
@@ -1834,16 +1838,18 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const all = standing(store.get());
         for (const gen of store.get().notes) {
           if (typeOf(gen) !== 'image' || isBusy(gen) || urlsOf([(gen.outputs || {}).image]).length < 2) continue;
-          const apart = store.get().notes.filter((n) => typeOf(n) === 'review.image' && (n.outputs || {}).__review && sourceAbove(n.id) === gen.id && (n.status === 'done' ? all.get(n.id).state === 'fresh' : !isOpen(gen) && !isBusy(n) && all.get(n.id).holds)
+          // A review that was not linked when a person chose may still have an earlier choice marked.
+          if (!isOpen(gen) && store.get().notes.some((n) => isReview(n) && sourceAbove(n.id) === gen.id && versionsOf(n).some((v) => v.picked && v.url !== chosenOf(gen)))) markChosen(gen.id, { url: chosenOf(gen), from: gen.outputs.image });
+          const apart = store.get().notes.filter((n) => typeOf(n) === 'review.image' && (n.outputs || {}).__review && sourceAbove(n.id) === gen.id && (n.status === 'done' || (n.status === 'error' && isOpen(gen)) ? all.get(n.id).state === 'fresh' : !before && !isOpen(gen) && !isBusy(n) && all.get(n.id).holds)
             && mediaId(judgedBy('review.image', n.outputs.__review)[0]) === mediaId(gen.outputs.image) && n.outputs.__review.url !== chosenOf(gen));
-          if (!apart.length || (before && !isOpen(gen))) continue;
+          if (!apart.length) continue;
           if (isOpen(gen)) {
             const d = store.get();
             const linked = d.notes.filter((n) => isReview(n) && sourceAbove(n.id) === gen.id);
             const first = linked.filter((n) => !reviewsAbove(d, all, n.id).length);
             if (first.length === linked.length) choose(gen.id, []);
             // Where one reads the report of another, that one has chosen; moving it would change what was asked.
-            else if (first.length === 1 && apart.includes(first[0]) && first[0].outputs.__review.pass) update(gen.id, { pick: { url: first[0].outputs.__review.url } });
+            else if (first.length === 1 && apart.includes(first[0]) && (first[0].outputs.__review.pass || (before && linked.every((n) => n === first[0] || !all.get(n.id).holds)))) update(gen.id, { pick: { url: first[0].outputs.__review.url } });
             else if (!apart.some((n) => first.includes(n))) for (const n of apart) follow(n.id);
             continue;
           }
@@ -1900,6 +1906,12 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         update(id, { home: back ? undefined : home });
         markChosen(id, back ? {} : { url, from: result.value });
         const picks = saidOf(reviews.map((n) => find(n.id)), url);
+        // A question that was open there is asked again.
+        if (back) for (const [n, v] of picks) {
+          const these = versionsOf(find(n)).filter((x) => x.asked === v.asked && mediaId(x.from) === mediaId(v.from));
+          const open = !these.some((x) => x.pass) && these.find((x) => x.verdict === 'manual');
+          if (open) picks.set(n, open);
+        }
         store.set((d) => ({ ...d, notes: d.notes.map((n) => (picks.has(n.id) ? withVersion(n, picks.get(n.id)) : n)) }));
       }
       /** A person chooses one of the pictures an image node made together. */
@@ -2046,7 +2058,8 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           else {
             const rest = versionsOf(find(id)).filter((x) => x.asked === v.asked && mediaId(x.from) === mediaId(v.from));
             const next = !rest.some((x) => x.pass) && rest.find((x) => x.verdict === 'manual');
-            if (next) update(id, (n) => withVersion(n, next)); else choose(gen.id, [id]);
+            if (next) update(id, (n) => withVersion(n, next));
+            else { choose(gen.id, [id]); rejoin(); } // one that reads this one's report is back to what it was asked before, and had no say
           }
         }
         toast(t('resolved'));
@@ -2702,8 +2715,9 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
               asked.add(behind);
               results.set(behind, await runOne(behind, ac.signal, redos.get(behind)));
             }
-            // After a failed request nothing is settled: the newest version has yet to be judged, and the error has to be seen.
-            if (!ac.signal.aborted && ![...results.values()].includes('fail') && [...results.keys()].some((id) => asked.has(id))) choose(group.src, [...results.keys()].filter((id) => acts.get(id) !== 'blocked' && !held.has(id)));
+            // After a failed request nothing is settled: the newest version has yet to be judged, and the error has to be seen. Of several pictures one is still to be chosen when a review was deleted or unlinked meanwhile.
+            const several = urlsOf([((find(group.src) || {}).outputs || {}).image]).length > 1;
+            if (!ac.signal.aborted && ![...results].some(([id, r]) => r === 'fail' && (!several || sourceAbove(id) === group.src)) && [...results.keys()].some((id) => asked.has(id))) choose(group.src, [...results.keys()].filter((id) => acts.get(id) !== 'blocked' && !held.has(id)));
             // Following a person's choice, a review may now stand for a picture that it could not judge.
             for (const [id, r] of results) if (r === 'ok' && asked.has(id) && (find(id) || {}).status === 'manual') results.set(id, 'hold');
             return results;
