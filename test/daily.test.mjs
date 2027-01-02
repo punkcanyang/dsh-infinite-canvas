@@ -116,6 +116,7 @@ test('the line that stands for the settings names the model, the text and what w
   const brief = (type, params) => T.briefOf({ type, params }, models, c.engine, t)
   assert.equal(brief('image', { model: 'p/long-id', prompt: '\n a cup \nmore', size: 'auto', count: '1' }), 'Nice · a cup')
   assert.equal(brief('image', { model: 'gone/other', size: '1024x1024', count: '3' }), 'other · 1024x1024 · picturesN')
+  assert.deepEqual([brief('llm', { model: 'm', system: 'a poet', prompt: 'write' }), brief('llm', { model: 'm', system: 'a poet' })], ['m · write', 'm · a poet'])
   assert.equal(brief('condition', { op: 'contains', operand: 'x' }), 'op.contains · x')
   assert.equal(brief('condition', { op: 'empty', operand: 'x' }), 'op.empty')
   assert.equal(brief('review', { model: 'a/b', criteria: 'clear | 2\nmore', audioModel: 'zz' }), 'b · threshold · clear | 2')

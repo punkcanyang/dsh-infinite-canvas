@@ -3507,6 +3507,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       let model = false;
       return (modOf(node).params || []).map((spec) => {
         if (spec.show && !spec.show(p)) return '';
+        if (spec.key === 'system' && String(p.prompt || '').trim()) return ''; // what is asked says more than the role
         if (spec.kind === 'model') {
           if (model) return '';
           model = true;
