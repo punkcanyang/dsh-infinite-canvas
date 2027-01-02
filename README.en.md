@@ -113,6 +113,7 @@ By default the plugin talks to a local Magpie gateway at `http://127.0.0.1:3425`
 | `limits.render` | `1` | Films being cut at once |
 | `mediaDir` / `boardsDir` / `jobsDir` | Folders of the same name in `~/.dsh/infinite-canvas/` | Where media, canvases and video jobs are stored |
 | `ffmpeg` / `ffprobe` | Found on `PATH` | Paths to the executables |
+| `trash` | `true` | Use the system Trash when clearing out media. With `false`, or where there is no usable Trash, files go to `media/.trash` |
 
 Each limit can go up to 16.
 
@@ -165,6 +166,16 @@ Copied nodes keep their settings and the links between them. They carry no resul
 
 Closing a tab does not delete a canvas; it stays in the Library. If you did delete one, restore it from Recently deleted at the bottom of the Library.
 
+## Saving, moving and clearing out
+
+Changes are saved as you work. If one canvas was changed in two windows, the window that saves second stops and asks: save its version as a copy, or discard it and load the newer one. Until you decide, that window saves nothing and requests no new videos. If you close it without deciding, its version is kept as a canvas with "changes from another window" in the name. Opening a canvas, panning and zooming don't count as changes.
+
+Each canvas is one JSON file in the save folder, and the Library shows what is in that folder. Drop in a canvas file someone gave you and it appears the next time you open the Library.
+
+There are two kinds of export. Export JSON holds the canvas alone, so its pictures and videos are missing on any other computer. Export with media makes a zip; choose it under Import in the Library on the other computer and the media come along, and nodes that have finished don't need to run again.
+
+Media, at the top right of the Library, shows how large each file is and which canvas uses it. From there you can move files that no canvas uses to the system Trash. Files made within the last hour, files an open canvas may still need, and files used by recently deleted canvases stay where they are.
+
 ## Data and security
 
 Canvases, media and video jobs are stored on your machine in `~/.dsh/infinite-canvas/`. When a node runs, its prompts, images, sampled frames and audio go to the gateway you configured, which passes them to the model provider. The plugin has no analytics and contacts no other service, with one exception: if the gateway returns an image as a URL, the plugin downloads it from there.
@@ -173,6 +184,7 @@ Canvases, media and video jobs are stored on your machine in `~/.dsh/infinite-ca
 - Every endpoint sits behind dsh's login, and writes also have to come from the same origin.
 - Apart from the gateway itself, image downloads refuse addresses on your local network and anything that isn't an image.
 - Opening a canvas file or pasting nodes from someone else strips media links that point to outside sites.
+- Importing a zip takes only the images, videos, audio and subtitles the canvas uses. Types are read from the content, not the file name, and nothing else is unpacked.
 
 A canvas file contains your prompts and results, so look through it before you share one. Please report security problems [privately](https://github.com/punkcanyang/dsh-infinite-canvas/security/advisories/new) and not in a public issue.
 
@@ -184,13 +196,14 @@ A canvas file contains your prompts and results, so look through it before you s
 - A film can have up to 40 clips. Uploaded videos can be MP4, MOV or WebM, up to 4 GB each.
 - HDR footage is converted to standard colour and comes out slightly darker than the original.
 - A film whose sound is below -40 LUFS keeps its level instead of being pulled up to -14, which would only raise the noise. A film with nothing but a few knocks or claps stops short of -14 for the same reason.
-- Don't edit one canvas in two windows at once. The later save overwrites the earlier one.
+- Changes from two windows are not merged; you choose which to keep. A node that is running in another window shows as interrupted in this one. Don't run it again here, or you may pay twice.
+- A zip with media can be up to 4 GB.
 - If the gateway times out while a video is being requested, there is no way to tell whether it accepted the job. The node says so; check the gateway before running again.
 - Review scores come from a model. Watch anything you plan to publish yourself.
 
 ## Development
 
-There are no dependencies and no build step: `index.js` is the server half, `film.js` does the cutting and `client.js` is the interface. The tests use a fake gateway and cost nothing. The ones for films run `ffmpeg` for real and are skipped without it.
+There are no dependencies and no build step: `index.js` is the server half, `boards.js` looks after saved canvases, `media.js` and `archive.js` handle clearing out and packing media, `film.js` does the cutting and `client.js` is the interface. The tests use a fake gateway and cost nothing. The ones for films run `ffmpeg` for real and are skipped without it.
 
 ```bash
 npm test
