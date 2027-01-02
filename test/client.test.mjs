@@ -854,16 +854,16 @@ test('a review that feeds itself does not keep other videos from settling', asyn
 
 test('a kept job counts as a new video when a redo may change its prompt', async () => {
   const [o, route] = videoOnly()
-  const c = make([aVideo('v'), reviewOf('r', { autoRetry: true, maxRetries: 1 }), { id: 'c', type: 'condition', params: { op: 'not_empty' } }, { id: 'w', type: 'video', params: { model: 'm' } }],
-    [['v', 'video', 'r', 'video'], ['v', 'video', 'c', 'value'], ['c', 'true', 'w', 'prompt']], route)
-  await c.engine.runNode('c')
+  const c = make([aVideo('v'), reviewOf('r', { autoRetry: true, maxRetries: 1 }), { id: 'c', type: 'condition', params: { op: 'not_empty' } }, { id: 'f', type: 'frame', params: { at: 'last' } }, { id: 'w', type: 'video', params: { model: 'm', prompt: 'w' } }],
+    [['v', 'video', 'r', 'video'], ['v', 'video', 'c', 'value'], ['c', 'true', 'f', 'video'], ['f', 'image', 'w', 'frame']], (p, body) => (p === '/frame' ? json({ url: body.video.replace('.mp4', '.png') }) : route(p, body)))
+  await c.engine.runNode('f')
   o.ready = false
   const run = c.engine.runNode('w')
   await until(() => c.get('w').job?.id)
   c.engine.stop()
   await run
   Object.assign(o, { ready: true, review: () => FAIL })
-  const cost = c.engine.costOf(['v', 'r', 'c', 'w'], false)
+  const cost = c.engine.costOf(['v', 'r', 'c', 'f', 'w'], false)
   c.calls.length = 0
   await c.engine.runChanged()
   assert.equal(c.count('/video'), 2)

@@ -83,8 +83,8 @@ test('fewer missed must-pass items beat a higher score, and of two equals the la
 })
 
 test('other nodes that use the video wait, except the ones its review depends on', async () => {
-  const c = make([video(), review(), { id: 's', type: 'condition', params: { op: 'not_empty' } }, { id: 'sum', type: 'template', params: { template: 'about {{a}}' } }, { id: 'x', type: 'condition', params: { op: 'not_empty' } }],
-    [['v', 'video', 'r', 'video'], ['v', 'video', 's', 'value'], ['s', 'true', 'sum', 'a'], ['sum', 'text', 'r', 'brief'], ['v', 'video', 'x', 'value']], scores({ v1: 20, v2: 90 }))
+  const c = make([video(), review(), { id: 's', type: 'condition', params: { op: 'not_empty' } }, { id: 'f', type: 'frame', params: { at: 'last' } }, { id: 'sum', type: 'llm', params: { model: 'm', prompt: 'describe' } }, { id: 'x', type: 'condition', params: { op: 'not_empty' } }],
+    [['v', 'video', 'r', 'video'], ['v', 'video', 's', 'value'], ['s', 'true', 'f', 'video'], ['f', 'image', 'sum', 'image'], ['sum', 'text', 'r', 'brief'], ['v', 'video', 'x', 'value']], scores({ v1: 20, v2: 90 }), (p, body) => (p === '/frame' ? json({ url: body.video.replace('.mp4', '.png') }) : undefined))
   const seen = {}
   const stop = c.store.subscribe ? c.store.subscribe(() => { for (const id of ['s', 'x']) { const f = c.file(id, 'true'); if (f.startsWith('v')) (seen[id] ||= new Set()).add(f) } }) : null
   await c.engine.runChanged()

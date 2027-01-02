@@ -228,6 +228,35 @@ window.__ModuleLoader__.load({
       }
       return modOf(n).outputs || [];
     }
+    /** What comes out of a port. A condition passes on what it is given, so its type is that of what is linked to it: 'any' while nothing is. */
+    function flowType(d, node, portId, seen = []) {
+      const port = outputsOf(node).find((p) => p.id === portId);
+      if (!port || port.type !== 'any' || seen.includes(node.id)) return port ? port.type : 'any';
+      const edge = d.edges.find((e) => e.to === node.id && (inputsOf(node)[0] || {}).id === e.toPort);
+      const up = edge && d.notes.find((n) => n.id === edge.from);
+      return up ? flowType(d, up, edge.fromPort, [...seen, node.id]) : 'any';
+    }
+    /** Of the links below this node, also those further down through conditions, one that cannot use what now comes out: the two types, or null. */
+    function misfit(d, node, seen = []) {
+      if (seen.includes(node.id)) return null;
+      for (const e of d.edges) {
+        const out = e.from === node.id && outputsOf(node).find((p) => p.id === e.fromPort);
+        const next = out && out.type === 'any' && d.notes.find((n) => n.id === e.to);
+        const inp = next && inputsOf(next).find((p) => p.id === e.toPort);
+        if (!inp) continue;
+        const from = flowType(d, node, e.fromPort);
+        if (!compatible(from, inp.type)) return { from, to: inp.type };
+        const below = inp.type === 'any' ? misfit(d, next, [...seen, node.id]) : null;
+        if (below) return below;
+      }
+      return null;
+    }
+    /** The input of a node that something of this type is best linked to: one of that very type before one that can also use it, a free one before one in use. */
+    function portFor(node, type, taken = () => false) {
+      const ports = inputsOf(node).filter((p) => compatible(type, p.type));
+      const free = ports.filter((p) => p.multi || !taken(p.id));
+      return (free.length ? free : ports).sort((a, b) => (b.type === type) - (a.type === type))[0] || null;
+    }
 
     // ------------------------------------------------------------ dictionaries
 
@@ -276,7 +305,8 @@ window.__ModuleLoader__.load({
         needPrompt: '缺少输入：请连线或填写指令', needUpload: '请先上传文件', needAudio: '请连接音频输入', needText: '缺少要处理的文字',
         needOptions: '至少需要两个分支选项', needValue: '请连接要判断的输入', needDocs: '缺少候选文档', needQuery: '缺少查询',
         upstreamFailed: '上游节点失败', notChosen: '图片审核没有完成，还没选出用哪一张。再运行一次，或者先在图片节点上手动选一张', cycle: '工作流存在循环连线', emptyResult: '模型没有返回内容', failed: '生成失败',
-        badLink: '类型不匹配：{from} → {to}', loopLink: '这条连线会形成循环',
+        'type.text': '文本', 'type.image': '图片', 'type.audio': '音频', 'type.video': '视频', 'type.vector': '向量', 'type.list': '列表', 'type.number': '数字', 'type.any': '任意',
+        badLink: '类型不匹配：{from} → {to}', badPass: '条件节点后面接的是{to}，这里不能接{from}', wrongInput: '「{port}」要的是{to}，接上来的是{from}，用不上。请改接或删掉这条连线', loopLink: '这条连线会形成循环',
         queued: '排队中', in_progress: '生成中 {p}%', dims: '{n} 维', chosen: '选择', branch: '走 {b} 分支', interrupted: '已中断',
         emptyOutput: '运行后结果会显示在这里',
         'mod.review': '影片审核', 'desc.review': '抽帧给模型按标准打分，分通过 / 不通过',
@@ -383,7 +413,8 @@ window.__ModuleLoader__.load({
         needPrompt: 'Missing input: link something or write an instruction', needUpload: 'Upload a file first', needAudio: 'Link an audio input', needText: 'No text to process',
         needOptions: 'At least two branches are required', needValue: 'Link the value to test', needDocs: 'No candidate documents', needQuery: 'No query',
         upstreamFailed: 'An upstream node failed', notChosen: 'The image review did not finish, so no picture has been chosen yet. Run again, or choose one yourself on the image node', cycle: 'The workflow contains a loop', emptyResult: 'The model returned nothing', failed: 'Generation failed',
-        badLink: 'Type mismatch: {from} → {to}', loopLink: 'That link would create a loop',
+        'type.text': 'text', 'type.image': 'image', 'type.audio': 'audio', 'type.video': 'video', 'type.vector': 'vector', 'type.list': 'list', 'type.number': 'number', 'type.any': 'any',
+        badLink: 'Type mismatch: {from} → {to}', badPass: 'What follows the condition needs {to}, so {from} cannot go in here', wrongInput: '“{port}” needs {to} but is linked to {from}, which it cannot use. Link something else or remove the link', loopLink: 'That link would create a loop',
         queued: 'Queued', in_progress: 'Generating {p}%', dims: '{n} dims', chosen: 'Chose', branch: 'Took the {b} branch', interrupted: 'Interrupted',
         emptyOutput: 'Results appear here after a run',
         'mod.review': 'Video review', 'desc.review': 'Score sampled frames against criteria, pass / fail',
@@ -1172,10 +1203,13 @@ window.__ModuleLoader__.load({
       const out = a && outputsOf(a).find((p) => p.id === fromPort);
       const inp = b && inputsOf(b).find((p) => p.id === toPort);
       if (!out || !inp || from === to) return {};
-      if (!compatible(out.type, inp.type)) return { problem: 'badLink', types: { from: out.type, to: inp.type } };
+      const type = flowType(d, a, fromPort);
+      if (!compatible(type, inp.type)) return { problem: 'badLink', types: { from: type, to: inp.type } };
       if (wouldLoop(d.edges, from, to)) return { problem: 'loopLink' };
-      const edges = d.edges.filter((e) => !(e.to === to && e.toPort === toPort && (!inp.multi || (e.from === from && e.fromPort === fromPort))));
-      return { edges: [...edges, { id: uid(), from, fromPort, to, toPort }] };
+      const edges = [...d.edges.filter((e) => !(e.to === to && e.toPort === toPort && (!inp.multi || (e.from === from && e.fromPort === fromPort)))), { id: uid(), from, fromPort, to, toPort }];
+      // What goes into a condition also goes on to what is linked after it.
+      const types = inp.type === 'any' ? misfit({ ...d, edges }, b) : null;
+      return types ? { problem: 'badPass', types } : { edges };
     }
 
     /** The links into one input, in the order they are used, and the same links with one moved to another place. */
@@ -1226,6 +1260,14 @@ window.__ModuleLoader__.load({
       left: Math.min(...notes.map((n) => n.x)), top: Math.min(...notes.map((n) => n.y)),
       right: Math.max(...notes.map((n) => n.x + n.w)), bottom: Math.max(...notes.map((n) => n.y + n.h)),
     });
+    /** Where to look from so that all of this is in view and clear of what lies along the edges of the page. `inset`: how much of each side is covered, in pixels. */
+    function viewOf(at, width, height, inset) {
+      const [w, hh] = [at.right - at.left, at.bottom - at.top];
+      const [free, tall] = [width - inset.left - inset.right, height - inset.top - inset.bottom];
+      const scale = clampScale(Math.min(free / Math.max(w, 1), tall / Math.max(hh, 1), 1.2));
+      // Too much to show at once even from as far as it goes: begin at the upper left.
+      return { scale, x: inset.left + Math.max(0, (free - w * scale) / 2) - at.left * scale, y: inset.top + Math.max(0, (tall - hh * scale) / 2) - at.top * scale };
+    }
     const touches = (a, b) => a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top;
 
     /** Port centres in world coordinates; the layout is fixed so edges never need DOM measurement. */
@@ -1330,6 +1372,7 @@ window.__ModuleLoader__.load({
 .dic-edge-hit{stroke:transparent;stroke-width:14;fill:none;pointer-events:stroke;cursor:pointer}
 .dic-edge{stroke-width:2.2;fill:none;pointer-events:none}
 .dic-edge.dic-off{stroke-dasharray:5 5;opacity:.35}
+.dic-edge.dic-bad{stroke:var(--dsw-alias-state-error-primary);stroke-dasharray:2 5;stroke-linecap:round}
 .dic-edge.dic-sel{stroke-width:3.6}
 .dic-edge.dic-live{stroke-dasharray:6 6;animation:dic-flow .6s linear infinite}
 @keyframes dic-flow{to{stroke-dashoffset:-12}}
@@ -2452,6 +2495,11 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         update(id, (n) => ({ status: 'running', error: null, wasError: undefined, statusText: '', was: n.status === 'queued' ? n.was : n.status }));
         try {
           const runner = RUNNERS[type];
+          // Linked before such links were refused. Left out without a word, the result would look as if it had been used.
+          for (const port of inputsOf(node)) {
+            const wrong = inputs[port.id].find((v) => v.type && !compatible(v.type, port.type));
+            if (wrong) throw new Error(tf(t, 'wrongInput', { port: portLabel(node, port, t), from: t('type.' + wrong.type), to: t('type.' + port.type) }));
+          }
           const progress = (statusText) => update(id, { statusText });
           const result = await runner({
             node, p: used, used, inputs, signal, progress, redos, redo, req: REQUESTS[type] && REQUESTS[type](used, inputs),
@@ -2801,7 +2849,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       /** With a `group`, part of the same step as the edit before it. */
       function connect(from, fromPort, to, toPort, group) {
         const { edges, problem, types } = linked(store.get(), { from, fromPort, to, toPort });
-        if (problem) toast(tf(t, problem, types));
+        if (problem) toast(tf(t, problem, types && { from: t('type.' + types.from), to: t('type.' + types.to) }));
         if (!edges) return false;
         history.edit((d) => ({ ...d, edges }), group);
         rejoin();
@@ -3351,17 +3399,18 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         st === 'running' || st === 'queued' ? h('span', { className: 'dic-spin' }) : null, text);
     }
 
-    function PortDot({ node, port, side, index, color, connected, onDown }) {
+    function PortDot({ node, port, side, index, type = port.type, connected, onDown, t }) {
+      const color = TYPE_COLORS[type];
       return h('span', {
         className: 'dic-dot' + (connected ? '' : ' dic-hollow'),
         style: { background: color, borderColor: connected ? undefined : color },
-        title: `${port.label || port.id} · ${port.type}`,
+        title: `${portLabel(node, port, t)} · ${t('type.' + type)}`,
         onPointerDown: (e) => onDown(e, node, side, port, index),
       });
     }
 
     function ModuleNode(props) {
-      const { node, t, selected, alone, models, engine, connected, running, stand, linksOf } = props;
+      const { node, t, selected, alone, models, engine, connected, running, stand, linksOf, passing } = props;
       const type = typeOf(node);
       const mod = modOf(node);
       const ins = inputsOf(node);
@@ -3387,11 +3436,11 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         }, another ? ICONS.again(13) : ICONS.play(13))),
       rows ? h('div', { className: 'dic-ports', style: { height: rows * ROW + PORT_PAD * 2 } },
         ins.map((port, i) => h('div', { key: 'i' + port.id, className: 'dic-port dic-pin', style: { top: PORT_PAD + i * ROW } },
-          h(PortDot, { node, port, side: 'in', index: i, color: TYPE_COLORS[port.type], connected: connected.has(`${node.id}:in:${port.id}`), onDown: props.onPortDown }),
+          h(PortDot, { node, port, side: 'in', index: i, type: port.type === 'any' ? passing : port.type, connected: connected.has(`${node.id}:in:${port.id}`), onDown: props.onPortDown, t }),
           h('span', { className: 'dic-plabel' }, portLabel(node, port, t)))),
         outs.map((port, i) => h('div', { key: 'o' + port.id, className: 'dic-port dic-pout', style: { top: PORT_PAD + i * ROW } },
           h('span', { className: 'dic-plabel' }, portLabel(node, port, t)),
-          h(PortDot, { node, port, side: 'out', index: i, color: TYPE_COLORS[port.type], connected: connected.has(`${node.id}:out:${port.id}`), onDown: props.onPortDown })))) : null,
+          h(PortDot, { node, port, side: 'out', index: i, type: port.type === 'any' ? passing : port.type, connected: connected.has(`${node.id}:out:${port.id}`), onDown: props.onPortDown, t })))) : null,
       h('div', { className: 'dic-body dic-scroll' },
         ins.filter((port) => port.sort).map((port) => { const links = linksOf(node.id, port.id); return links.length > 1 ? h(LinkOrder, { key: port.id, node, port, links, engine, t }) : null; }),
         (mod.params || []).map((spec) => h(ParamField, { key: spec.key, spec, node, models, engine, t })),
@@ -3430,7 +3479,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           onFocus: (e) => { const el = e.currentTarget; el.setSelectionRange(el.value.length, el.value.length); },
         })
         : h('div', { className: 'dic-text' + (node.text ? '' : ' dic-empty') }, node.text || t('placeholder')),
-      h(PortDot, { node, port, side: 'out', index: 0, color: TYPE_COLORS.text, connected: connected.has(`${node.id}:out:text`), onDown: props.onPortDown }),
+      h(PortDot, { node, port, side: 'out', index: 0, connected: connected.has(`${node.id}:out:text`), onDown: props.onPortDown, t }),
       h('div', { className: 'dic-resize', title: t('resize'), onPointerDown: (e) => props.onPointerDownResize(e, node) }));
     }
 
@@ -3644,13 +3693,8 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const el = rootRef.current;
         const notes = store.get().notes;
         if (!notes.length) { setDoc((d) => ({ ...d, view: { x: 80, y: 80, scale: 1 } })); return; }
-        const minX = Math.min(...notes.map((n) => n.x));
-        const minY = Math.min(...notes.map((n) => n.y));
-        const maxX = Math.max(...notes.map((n) => n.x + n.w));
-        const maxY = Math.max(...notes.map((n) => n.y + n.h));
-        const pad = 80;
-        const s = clampScale(Math.min(el.clientWidth / (maxX - minX + pad * 2), el.clientHeight / (maxY - minY + pad * 2), 1.2));
-        setDoc((d) => ({ ...d, view: { scale: s, x: el.clientWidth / 2 - ((minX + maxX) / 2) * s, y: el.clientHeight / 2 - ((minY + maxY) / 2) * s } }));
+        const bar = el.querySelector('.dic-toolbar');
+        setDoc((d) => ({ ...d, view: viewOf(boundsOf(notes), el.clientWidth, el.clientHeight, { top: bar.offsetTop + bar.offsetHeight + 16, left: 32, right: 32, bottom: 48 }) }));
       };
 
       const onRootPointerDown = (e) => {
@@ -3707,7 +3751,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         e.preventDefault();
         setMenu(null);
         focusRoot();
-        let from = { id: node.id, port: port.id, index, type: port.type };
+        let from = { id: node.id, port: port.id, index, type: flowType(store.get(), node, port.id) };
         let picked = null;
         if (side === 'in') {
           const d = store.get();
@@ -3717,7 +3761,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           const outs = src ? outputsOf(src) : [];
           const idx = outs.findIndex((p) => p.id === picked.fromPort);
           if (!src || idx < 0) return;
-          from = { id: src.id, port: picked.fromPort, index: idx, type: outs[idx].type };
+          from = { id: src.id, port: picked.fromPort, index: idx, type: flowType(d, src, picked.fromPort) };
         }
         dragRef.current = { type: 'link', from, picked, sx: e.clientX, sy: e.clientY };
         capture(e);
@@ -3778,11 +3822,9 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
             .find((n) => n.id !== drag.from.id && p.x >= n.x && p.x <= n.x + n.w && p.y >= n.y && p.y <= n.y + n.h);
           if (target) {
             const edges = store.get().edges;
-            const ports = inputsOf(target).filter((port) => compatible(drag.from.type, port.type));
-            const free = ports.find((port) => port.multi || !edges.some((x) => x.to === target.id && x.toPort === port.id));
-            const port = free || ports[0];
+            const port = portFor(target, drag.from.type, (id) => edges.some((x) => x.to === target.id && x.toPort === id));
             if (port) best = { node: target, port };
-            else if (inputsOf(target).length) engine.toast(tf(t, 'badLink', { from: drag.from.type, to: inputsOf(target).map((x) => x.type).join('/') }));
+            else if (inputsOf(target).length) engine.toast(tf(t, 'badLink', { from: t('type.' + drag.from.type), to: [...new Set(inputsOf(target).map((x) => t('type.' + x.type)))].join(' / ') }));
           }
         }
         if (!best) return;
@@ -3908,12 +3950,14 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const value = a.outputs && a.outputs[ed.fromPort];
         const off = isSkip(value);
         const live = a.status === 'running' || b.status === 'running';
+        const [type, wants] = [flowType(doc, a, ed.fromPort), inputsOf(b)[ii].type];
+        const bad = !compatible(type, wants);
         return h('g', { key: ed.id },
           h('path', {
             className: 'dic-edge-hit', d,
             onPointerDown: (e) => { if (e.button !== 0 || e.shiftKey) return; e.stopPropagation(); focusRoot(); setEditing(null); setMenu(null); setSelection({ ids: [], edge: ed.id }); },
-          }),
-          h('path', { className: 'dic-edge' + (sel ? ' dic-sel' : '') + (off ? ' dic-off' : '') + (live && !off ? ' dic-live' : ''), d, stroke: TYPE_COLORS[outs[oi].type] }));
+          }, bad ? h('title', null, tf(t, 'badLink', { from: t('type.' + type), to: t('type.' + wants) })) : null),
+          h('path', { className: 'dic-edge' + (sel ? ' dic-sel' : '') + (off ? ' dic-off' : '') + (live && !off ? ' dic-live' : '') + (bad ? ' dic-bad' : ''), d, stroke: TYPE_COLORS[type] }));
       });
 
       let draftEl = null;
@@ -3968,6 +4012,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         h('svg', { className: 'dic-edges' }, edgeEls, draftEl),
         notes.map((node) => h(typeOf(node) === 'note' ? NoteNode : ModuleNode, {
           key: node.id, node, ...common, linksOf, stand: stands.get(node.id).state,
+          passing: typeOf(node) === 'condition' ? flowType(doc, node, 'true') : undefined,
           selected: selected.includes(node.id), alone: selected.length === 1 && selected[0] === node.id,
           editing: editing === node.id,
         })),
