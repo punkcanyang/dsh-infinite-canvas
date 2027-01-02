@@ -65,6 +65,22 @@ test('a wrong link from an older canvas is kept, and running says what is wrong 
   assert.deepEqual([c.get('c').status, c.get('i').status, c.get('i').error, c.calls.length], ['done', 'error', 'wrongInput', 0])
 })
 
+test('a picture made before its wrong link was noticed is not taken for current, and is again once the link is gone', async () => {
+  const next = { id: 'l', type: 'image', params: { model: 'm', prompt: 'y' } }
+  const c = make([note, cond(), pic, next], [['n', 'text', 'i', 'prompt'], ['n', 'text', 'c', 'value'], ['i', 'image', 'l', 'ref']])
+  await c.engine.runAll()
+  assert.deepEqual([c.get('i').error, c.get('l').error, c.get('l').status], [null, null, 'done'])
+  const sound = c.store.get().edges
+  c.store.set((d) => ({ ...d, edges: [...d.edges, { id: 'w', from: 'c', fromPort: 'true', to: 'i', toPort: 'ref' }] })) // as an older version allowed
+  c.calls.length = 0
+  for (let k = 0; k < 2; k++) { await c.engine.runChanged(); assert.match(c.get('i').error, /wrongInput/) }
+  assert.deepEqual([c.calls.filter((x) => /^.image/.test(x)), T.standing(c.store.get()).get('l').state], [[], 'maybe'])
+  c.store.set((d) => ({ ...d, edges: sound }))
+  assert.equal(T.standing(c.store.get()).get('i').holds, true)
+  await c.engine.runChanged()
+  assert.deepEqual([c.calls.filter((x) => /^.image/.test(x)), c.get('l').status], [[], 'done'])
+})
+
 test('a copy of a wrong link stays with the right ones beside it', () => {
   const edges = [['c', 'true', 'i', 'ref'], ['c', 'true', 'l', 'prompt'], ['n', 'text', 'c', 'value']]
   for (const order of [edges, edges.slice().reverse()]) {
@@ -135,6 +151,7 @@ test('the line that stands for the settings names the model, the text and what w
   assert.equal(brief('review', { model: 'a/b', criteria: 'clear | 2\nmore', audioModel: 'zz' }), 'b · threshold · clear | 2')
   assert.equal(brief('decision', { model: 'm', question: 'ok?', options: 'yes\nno' }), 'm · ok?', 'a branch would read like the answer')
   assert.equal(brief('speech', { model: 'local:say', voice: 'Anna', text: 'hi' }), 'local:say · Anna · hi')
+  assert.equal(brief('frame', { at: 'time', moment: 7 }), 'opt.at.time · secondsN')
   for (const odd of [5, true, ['a'], { a: 1 }]) for (const type of ['image', 'llm', 'speech', 'decision']) assert.equal(typeof brief(type, { model: odd, voice: odd }), 'string', 'a file may hold anything')
 })
 

@@ -708,7 +708,7 @@ window.__ModuleLoader__.load({
       return type === 'image' ? { type, urls: [url] } : { type, url };
     }
 
-    /** Per node: its input values, whether every branch into a gated port was skipped, and the fingerprint of what it would send now. */
+    /** Per node: its input values, whether every branch into a gated port was skipped, a value of a type its input cannot use, and the fingerprint of what it would send now. */
     const seenNodes = new WeakMap();
     function lookAt(node, into, edges) {
       const ups = into.map(({ up }) => up);
@@ -716,12 +716,15 @@ window.__ModuleLoader__.load({
       if (hit && hit.edges === edges && hit.ups.length === ups.length && hit.ups.every((u, i) => u === ups[i])) return hit;
       const inputs = {};
       let gated = false;
+      let wrong = null;
       for (const port of inputsOf(node)) {
         const values = into.filter(({ e }) => e.toPort === port.id).map(({ e, up }) => valueFrom(up, e.fromPort, REVIEWED[typeOf(node)] === port.id));
         if (port.gate && values.length && values.every(isSkip)) gated = true;
         inputs[port.id] = values.filter((v) => v && !isSkip(v));
+        const odd = inputs[port.id].find((v) => v.type && !compatible(v.type, port.type));
+        if (odd && !wrong) wrong = { port, type: odd.type };
       }
-      const made = { edges, ups, inputs, gated, key: keyOf(typeOf(node), node.params, inputs) };
+      const made = { edges, ups, inputs, gated, wrong, key: keyOf(typeOf(node), node.params, inputs) };
       seenNodes.set(node, made);
       return made;
     }
@@ -805,13 +808,13 @@ window.__ModuleLoader__.load({
           if (info.holds) info.state = 'fresh';
           return info;
         }
-        const same = node.key == null || node.key === info.key;
+        const same = !info.wrong && (node.key == null || node.key === info.key); // linked before such links were refused: what is there was made without it
         if (node.status === 'skipped') info.holds = info.gated;
         else if (node.status === 'manual') info.holds = same && !info.gated;
         else if (node.status === 'done') info.holds = same && !info.gated && !mayRedoMore(node);
         // Asking for another version and not getting one does not spoil the version that is there.
         else if (node.status !== 'running' && node.status !== 'queued') {
-          info.solid = !!node.key && node.key === info.key && !info.gated && hasResult(node);
+          info.solid = !!node.key && same && !info.gated && hasResult(node);
           // A video already asked for is still picked up, unless it answers another request than the current one.
           const job = liveJob(node);
           info.holds = info.solid && !mayRedoMore(node) && !(job && (!job.sig || job.sig === info.key));
@@ -1421,7 +1424,7 @@ window.__ModuleLoader__.load({
 .dic-head-icon{display:inline-flex;width:20px;height:20px;border-radius:6px;align-items:center;justify-content:center;color:#fff;flex:none}
 .dic-head-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dic-input.dic-title-input{height:24px;font-size:13px;font-weight:600;user-select:text;-webkit-user-select:text}
-.dic-pill{margin-left:auto;display:inline-flex;align-items:center;gap:5px;font-weight:400;font-size:11px;padding:2px 7px;border-radius:999px;
+.dic-pill{flex:none;margin-left:auto;display:inline-flex;align-items:center;gap:5px;font-weight:400;font-size:11px;padding:2px 7px;border-radius:999px;
   background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);white-space:nowrap;max-width:45%;overflow:hidden;text-overflow:ellipsis}
 .dic-pill.st-done{color:var(--dsw-alias-state-success-primary)}
 .dic-pill.st-error{color:var(--dsw-alias-state-error-primary)}
@@ -2531,7 +2534,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       async function runOne(id, runSignal, redos = { limit: 0, left: 0 }, redo = false) {
         const node = find(id);
         if (!node) return 'fail';
-        const { inputs, gated } = standing(store.get()).get(id);
+        const { inputs, gated, wrong } = standing(store.get()).get(id);
         const used = withModels(node);
         const type = typeOf(node);
         if (gated) {
@@ -2554,10 +2557,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         try {
           const runner = RUNNERS[type];
           // Linked before such links were refused. Left out without a word, the result would look as if it had been used.
-          for (const port of inputsOf(node)) {
-            const wrong = inputs[port.id].find((v) => v.type && !compatible(v.type, port.type));
-            if (wrong) throw new Error(tf(t, 'wrongInput', { port: portLabel(node, port, t), from: t('type.' + wrong.type), to: t('type.' + port.type) }));
-          }
+          if (wrong) throw new Error(tf(t, 'wrongInput', { port: portLabel(node, wrong.port, t), from: t('type.' + wrong.type), to: t('type.' + wrong.port.type) }));
           const progress = (statusText) => update(id, { statusText });
           const result = await runner({
             node, p: used, used, inputs, signal, progress, redos, redo, req: REQUESTS[type] && REQUESTS[type](used, inputs),
@@ -3524,6 +3524,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         if (spec.kind === 'voice') return typeof p.voice === 'string' ? p.voice : '';
         if (spec.kind === 'textarea' || spec.kind === 'text') return (lines(p[spec.key])[0] || '').slice(0, 120);
         if (spec.kind === 'select') { const o = p[spec.key] || spec.options[0]; return ['auto', 'any'].includes(o) || (spec.key === 'count' && o === '1') ? '' : spec.key === 'count' ? tf(t, 'picturesN', { n: o }) : named(spec, o, t); }
+        if (spec.key === 'moment') return tf(t, 'secondsN', { n: p.moment || 0 });
         return spec.key === 'passScore' ? tf(t, 'threshold', { n: p.passScore ?? 70 }) : '';
       }).filter(Boolean).join(' · ');
     }
@@ -3543,7 +3544,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       const bodyRef = useRef(null);
       useEffect(() => {
         if (!held) return undefined;
-        let pressed = false; // in here: whatever takes the focus then, nothing may move away under the pointer
+        let pressed = true; // in here, as is the press that began it: whatever takes the focus then, nothing may move away under the pointer
         const away = (e) => {
           const inside = !!bodyRef.current && bodyRef.current.contains(e.target);
           if (e.type === 'keydown') pressed = false;
@@ -3561,7 +3562,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         'data-id': node.id,
         onPointerDown: (e) => props.onPointerDownBody(e, node),
       },
-      alone && !editing ? h('div', { className: 'dic-node-bar', onPointerDown: (e) => e.stopPropagation(), onDoubleClick: (e) => e.stopPropagation() },
+      alone ? h('div', { className: 'dic-node-bar', onPointerDown: (e) => e.stopPropagation(), onDoubleClick: (e) => e.stopPropagation() },
         h('button', { type: 'button', className: 'dic-icon-btn', title: t('rename'), 'aria-label': t('rename'), onClick: () => props.onEdit(node.id) }, ICON_EDIT(15)),
         h('button', { type: 'button', className: 'dic-icon-btn dic-danger', title: t('deleteNode'), 'aria-label': t('deleteNode'), onClick: () => props.onDelete(node.id) }, ICONS.trash(15))) : null,
       h('div', { className: 'dic-head' },
@@ -3581,12 +3582,12 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           h('span', { className: 'dic-plabel' }, portLabel(node, port, t)),
           h(PortDot, { node, port, side: 'out', index: i, type: port.type === 'any' ? passing : port.type, connected: connected.has(`${node.id}:out:${port.id}`), onDown: props.onPortDown, t })))) : null,
       h('div', { ref: bodyRef, className: 'dic-body dic-scroll' },
-        foldable ? h('button', { type: 'button', className: 'dic-fold', 'aria-expanded': open, title: t(open ? 'foldParams' : 'showParams'), onClick: () => engine.fold(node.id, !open) },
+        foldable ? h('button', { type: 'button', className: 'dic-fold', 'aria-expanded': open, title: t(open ? 'foldParams' : 'showParams'), onClick: () => { if (open) setHeld(false); engine.fold(node.id, !open); } },
           (open ? ICONS.down : ICONS.next)(13), h('span', null, open ? t('foldParams') : briefOf(node, models, engine, t) || t('showParams'))) : null,
         node.error ? h('div', { className: 'dic-err' }, node.error) : null,
         node.job ? h(JobBar, { node, engine, running, t }) : null,
         st === 'manual' ? h(ManualBar, { node, engine, running, t }) : null,
-        open ? h('div', { className: 'dic-params', onFocus: () => setHeld(true) },
+        open ? h('div', { className: 'dic-params', onFocus: () => setHeld(true), onPointerDownCapture: () => setHeld(true) },
           ins.filter((port) => port.sort).map((port) => { const links = linksOf(node.id, port.id); return links.length > 1 ? h(LinkOrder, { key: port.id, node, port, links, engine, t }) : null; }),
           (mod.params || []).map((spec) => h(ParamField, { key: spec.key, spec, node, models, engine, t, onChoose: props.onChoose }))) : null,
         h(Outputs, { node, engine, running, t })),
@@ -3617,7 +3618,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           onChange: (e) => props.engine.edit(node.id, { text: e.target.value }, `${node.id}:text`),
           onBlur: () => props.onEndEdit(),
           onPointerDown: (e) => e.stopPropagation(),
-          onKeyDown: (e) => { e.stopPropagation(); if (e.key === 'Escape') e.currentTarget.blur(); },
+          onKeyDown: (e) => { e.stopPropagation(); if (e.key === 'Escape' && !composing(e)) props.onEndEdit(true); },
           onFocus: (e) => { const el = e.currentTarget; el.setSelectionRange(el.value.length, el.value.length); },
         })
         : h('div', { className: 'dic-text' + (node.text ? '' : ' dic-empty') }, node.text || t('placeholder')),
@@ -3664,10 +3665,16 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       useLayoutEffect(() => {
         const el = ref.current;
         const room = el && el.offsetParent;
-        if (!room) return;
-        const [w, tall] = [el.offsetWidth, el.offsetHeight];
-        const above = at.over != null && at.top + tall > room.clientHeight - 8 && at.over - tall >= 8;
-        setPlace({ left: Math.max(8, Math.min(at.left, room.clientWidth - w - 8)), top: above ? at.over - tall : Math.max(8, Math.min(at.top, room.clientHeight - tall - 8)) });
+        if (!room) return undefined;
+        const put = () => {
+          const [w, tall] = [el.offsetWidth, el.offsetHeight];
+          const above = at.over != null && at.top + tall > room.clientHeight - 8 && at.over - tall >= 8;
+          setPlace({ left: Math.max(8, Math.min(at.left, room.clientWidth - w - 8)), top: above ? at.over - tall : Math.max(8, Math.min(at.top, room.clientHeight - tall - 8)) });
+        };
+        put();
+        const sized = new ResizeObserver(put);
+        sized.observe(room);
+        return () => sized.disconnect();
       }, [at.left, at.top]);
       useLayoutEffect(() => { ref.current.querySelector('input').focus({ preventScroll: true }); }, []);
       // Only the list scrolls: scrollIntoView would also move the page behind it.
@@ -3732,6 +3739,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       const [menu, setMenu] = useState(null);
       const rootRef = useRef(null);
       const dragRef = useRef(null);
+      const onMenu = useRef(false);
 
       useEffect(() => { engine.loadModels(false); }, [engine]);
       // Left open, the run menu would come back when the run ends and take the focus from whatever is being typed.
@@ -3922,7 +3930,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const empty = e.target === rootRef.current || (e.shiftKey && e.target instanceof Element && !!e.target.closest('.dic-edges'));
         if (e.button === 1 || (e.button === 0 && empty)) {
           const boxing = e.button === 0 && e.shiftKey;
-          if (e.button === 0) { if (!boxing) setSelection(NOTHING); setEditing(null); setMenu(null); }
+          if (e.button === 0) { if (!boxing) setSelection(NOTHING); setEditing(null); setMenu(null); } else setMenu((m) => (m && m.choose ? null : m));
           focusRoot();
           e.preventDefault();
           const v = store.get().view;
@@ -4063,7 +4071,10 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         else engine.connect(drag.from.id, drag.from.port, best.node.id, best.port.id, drag);
       };
 
+      // The first click of two may take away the button or the list it was on, and the second then lands on what was behind.
+      const onClickCapture = (e) => { if (e.detail === 1) onMenu.current = e.target instanceof Element && !!e.target.closest('.dic-menu,.dic-node-bar'); };
       const onDoubleClick = (e) => {
+        if (onMenu.current) return;
         if (e.target !== rootRef.current || e.shiftKey) return;
         // The canvas holds the pointer while a button is down, so a double click on a node arrives here as well.
         const under = document.elementFromPoint(e.clientX, e.clientY);
@@ -4207,7 +4218,6 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         onChoose: (button, id, key) => {
           if (menu && menu.choose && menu.choose.id === id && menu.choose.key === key) { closeMenu(); return; }
           const [r, b] = [rootRef.current.getBoundingClientRect(), button.getBoundingClientRect()];
-          engine.fold(id, true); // or its settings could be put away while one of them is being chosen
           setMenu({ choose: { id, key }, at: { left: b.left - r.left, top: b.bottom - r.top + 4, over: b.top - r.top - 4 } });
         },
         onPointerDownBody: onNodePointerDown,
@@ -4224,7 +4234,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       const linksOf = (id, port) => linksInto(doc, id, port).filter((e) => nodeOf.has(e.from)).map((e) => ({ e, up: nodeOf.get(e.from), value: valueFrom(nodeOf.get(e.from), e.fromPort) }));
       const steps = engine.history.can();
       const choosing = menu && menu.choose && byId.get(menu.choose.id);
-      const choices = choosing && models.status === 'ready' ? choicesOf(choosing, menu.choose.key, models, engine, t) : null;
+      const choices = choosing && (models.status === 'ready' || menu.choose.key === 'voice') ? choicesOf(choosing, menu.choose.key, models, engine, t) : null;
       /** Close a menu and give the keyboard back to where it was opened from. */
       const closeMenu = () => {
         const button = menu && menu.choose && rootRef.current.querySelector(`[data-id="${menu.choose.id}"] [data-param="${menu.choose.key}"]`);
@@ -4249,7 +4259,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         onPointerMove,
         onPointerUp,
         onPointerCancel: onPointerUp,
-        onDoubleClick,
+        onDoubleClick, onClickCapture,
         onKeyDown,
         onCompositionStart: () => engine.history.compose(true),
         onCompositionEnd: () => engine.history.compose(false),
