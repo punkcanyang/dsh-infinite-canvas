@@ -147,7 +147,7 @@ Film and Grab frame run on your computer and don't use the gateway. If your gate
 | Edit | Film, grab frame | Cut videos, narration, music and subtitles together, take a single frame |
 | Logic | Decision, condition, template | Let a model choose a branch, follow a rule, join several texts |
 
-Ports are coloured by type, and two ports that don't match won't connect. A condition puts out whatever it lets through, so text is still text after it and can't go into a reference picture. Wrong links that an older canvas already has are drawn in red, and a run stops there with an error.
+Ports are coloured by type, and two ports that don't match won't connect. A condition puts out whatever it lets through, so text is still text after it and can't go into a reference picture. Wrong links that an older canvas already has are drawn in red. The node they lead to says what is wrong and won't run until you fix the link.
 
 Write `{{input}}` in an instruction to insert what comes from upstream.
 

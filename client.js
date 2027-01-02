@@ -782,6 +782,8 @@ window.__ModuleLoader__.load({
       return !!r && !r.pass && r.verdict !== 'manual' && !r.byHand && !r.picked && r.total >= 1 && redoLimit(node.params || {}) + 1 > r.total;
     };
 
+    const saysWrong = (node, wrong, t) => tf(t, 'wrongInput', { port: portLabel(node, wrong.port, t), from: t('type.' + wrong.type), to: t('type.' + wrong.port.type) });
+
     /**
      * How every node of a canvas stands. Nothing here is stored: it follows from the document alone.
      * - holds: the node has an answer (a result, a skip or a question for a person) to exactly what it would be asked now
@@ -808,7 +810,9 @@ window.__ModuleLoader__.load({
           if (info.holds) info.state = 'fresh';
           return info;
         }
-        const same = !info.wrong && (node.key == null || node.key === info.key); // linked before such links were refused: what is there was made without it
+        // Linked before such links were refused: what is there was made without it. Judged by the link, as a condition may still hold what it was given before.
+        info.badly = !!info.wrong && into.get(id).some(({ e, up }) => { const port = inputsOf(node).find((x) => x.id === e.toPort); return !!port && !compatible(flowType(d, up, e.fromPort), port.type); });
+        const same = !info.badly && (node.key == null || node.key === info.key);
         if (node.status === 'skipped') info.holds = info.gated;
         else if (node.status === 'manual') info.holds = same && !info.gated;
         else if (node.status === 'done') info.holds = same && !info.gated && !mayRedoMore(node);
@@ -2543,6 +2547,8 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           update(id, { status: 'skipped', ...(type === 'image' && resultsOf(node).length ? { results: resultsOf(node) } : {}), outputs, key: undefined, error: null, statusText: '', was: undefined, wasError: undefined });
           return 'ok';
         }
+        // A result or a question for a person outlives the wrong link; the node says what is wrong for as long as the link is there.
+        if (wrong && (hasResult(node) || (node.outputs || {}).__pending || (node.status === 'queued' ? unqueued(node) : node.status) === 'manual')) { unqueue(id); return 'fail'; }
         // A video node can be told to stop waiting on its own, without stopping the whole run.
         const own = typeOf(node) === 'video' ? new AbortController() : null;
         const signal = own ? own.signal : runSignal;
@@ -2557,7 +2563,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         try {
           const runner = RUNNERS[type];
           // Linked before such links were refused. Left out without a word, the result would look as if it had been used.
-          if (wrong) throw new Error(tf(t, 'wrongInput', { port: portLabel(node, wrong.port, t), from: t('type.' + wrong.type), to: t('type.' + wrong.port.type) }));
+          if (wrong) throw new Error(saysWrong(node, wrong, t));
           const progress = (statusText) => update(id, { statusText });
           const result = await runner({
             node, p: used, used, inputs, signal, progress, redos, redo, req: REQUESTS[type] && REQUESTS[type](used, inputs),
@@ -3002,7 +3008,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const voices = (models.voices || []).slice().sort((a, b) => rank(a) - rank(b) || a.lang.localeCompare(b.lang) || a.id.localeCompare(b.id));
         return {
           value: p.voice || '', ask: t('searchVoices'), pick: (id) => engine.setParams(node.id, { voice: id }),
-          groups: [{ id: '', items: [{ id: '', label: t('opt.systemVoice') }] }, ...grouped(voices, (v) => v.lang).map(([lang, vs]) => ({ id: lang, title: lang, items: vs.map((v) => ({ id: v.id, label: v.id, find: lang })) }))],
+          groups: [{ id: '', items: [{ id: '', label: t('opt.systemVoice') }, ...(typeof p.voice === 'string' && p.voice && !voices.some((v) => v.id === p.voice) ? [{ id: p.voice, label: p.voice }] : [])] }, ...grouped(voices, (v) => v.lang).map(([lang, vs]) => ({ id: lang, title: lang, items: vs.map((v) => ({ id: v.id, label: v.id, find: lang })) }))],
         };
       }
       const list = engine.listFor(spec, p);
@@ -3581,10 +3587,10 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         outs.map((port, i) => h('div', { key: 'o' + port.id, className: 'dic-port dic-pout', style: { top: PORT_PAD + i * ROW } },
           h('span', { className: 'dic-plabel' }, portLabel(node, port, t)),
           h(PortDot, { node, port, side: 'out', index: i, type: port.type === 'any' ? passing : port.type, connected: connected.has(`${node.id}:out:${port.id}`), onDown: props.onPortDown, t })))) : null,
-      h('div', { ref: bodyRef, className: 'dic-body dic-scroll' },
+      h('div', { ref: bodyRef, className: 'dic-body dic-scroll', onPointerDownCapture: () => { if (props.choosing) setHeld(true); } }, // the press closes the list
         foldable ? h('button', { type: 'button', className: 'dic-fold', 'aria-expanded': open, title: t(open ? 'foldParams' : 'showParams'), onClick: () => { if (open) setHeld(false); engine.fold(node.id, !open); } },
           (open ? ICONS.down : ICONS.next)(13), h('span', null, open ? t('foldParams') : briefOf(node, models, engine, t) || t('showParams'))) : null,
-        node.error ? h('div', { className: 'dic-err' }, node.error) : null,
+        [...new Set([props.wrong, node.error])].filter(Boolean).map((msg) => h('div', { key: msg, className: 'dic-err' }, msg)),
         node.job ? h(JobBar, { node, engine, running, t }) : null,
         st === 'manual' ? h(ManualBar, { node, engine, running, t }) : null,
         open ? h('div', { className: 'dic-params', onFocus: () => setHeld(true), onPointerDownCapture: () => setHeld(true) },
@@ -3669,7 +3675,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         const put = () => {
           const [w, tall] = [el.offsetWidth, el.offsetHeight];
           const above = at.over != null && at.top + tall > room.clientHeight - 8 && at.over - tall >= 8;
-          setPlace({ left: Math.max(8, Math.min(at.left, room.clientWidth - w - 8)), top: above ? at.over - tall : Math.max(8, Math.min(at.top, room.clientHeight - tall - 8)) });
+          setPlace({ left: Math.max(8, Math.min(at.left, room.clientWidth - w - 8)), top: Math.max(8, Math.min(above ? at.over - tall : at.top, room.clientHeight - tall - 8)) });
         };
         put();
         const sized = new ResizeObserver(put);
@@ -4268,7 +4274,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       h('div', { className: 'dic-world', style: { transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` } },
         h('svg', { className: 'dic-edges' }, edgeEls, draftEl),
         notes.map((node) => h(typeOf(node) === 'note' ? NoteNode : ModuleNode, {
-          key: node.id, node, ...common, linksOf, stand: stands.get(node.id).state,
+          key: node.id, node, ...common, linksOf, stand: stands.get(node.id).state, wrong: stands.get(node.id).badly && saysWrong(node, stands.get(node.id).wrong, t),
           passing: typeOf(node) === 'condition' ? flowType(doc, node, 'true') : undefined,
           selected: selected.includes(node.id), alone: selected.length === 1 && selected[0] === node.id,
           editing: editing === node.id, choosing: !!(menu && menu.choose && menu.choose.id === node.id),

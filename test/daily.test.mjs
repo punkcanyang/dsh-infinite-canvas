@@ -73,12 +73,36 @@ test('a picture made before its wrong link was noticed is not taken for current,
   const sound = c.store.get().edges
   c.store.set((d) => ({ ...d, edges: [...d.edges, { id: 'w', from: 'c', fromPort: 'true', to: 'i', toPort: 'ref' }] })) // as an older version allowed
   c.calls.length = 0
-  for (let k = 0; k < 2; k++) { await c.engine.runChanged(); assert.match(c.get('i').error, /wrongInput/) }
+  for (let k = 0; k < 2; k++) { await c.engine.runChanged(); const { badly, state } = T.standing(c.store.get()).get('i'); assert.deepEqual([c.get('i').status, badly, state], ['done', true, 'stale']) }
   assert.deepEqual([c.calls.filter((x) => /^.image/.test(x)), T.standing(c.store.get()).get('l').state], [[], 'maybe'])
   c.store.set((d) => ({ ...d, edges: sound }))
   assert.equal(T.standing(c.store.get()).get('i').holds, true)
+  assert.deepEqual([c.get('i').status, c.get('i').error], ['done', null], 'nothing is left of the complaint')
   await c.engine.runChanged()
   assert.deepEqual([c.calls.filter((x) => /^.image/.test(x)), c.get('l').status], [[], 'done'])
+})
+
+test('a question for a person outlives a wrong link', async () => {
+  const look = { id: 'r', type: 'review.image', params: { model: 'm', criteria: 'a', redo: false } }
+  const c = make([{ id: 'p', type: 'input.image', params: { url: '/api/infinite-canvas/media/p.png' } }, note, cond(), look], [['p', 'image', 'r', 'image'], ['n', 'text', 'c', 'value']], () => json({ verdict: 'manual', url: '/api/infinite-canvas/media/p.png', items: [], raw: '?', frames: [] }))
+  await c.engine.runAll()
+  assert.equal(c.get('r').status, 'manual')
+  const sound = c.store.get().edges
+  c.store.set((d) => ({ ...d, edges: [...d.edges, { id: 'w', from: 'c', fromPort: 'true', to: 'r', toPort: 'image' }] }))
+  c.calls.length = 0
+  await c.engine.runChanged()
+  assert.deepEqual([T.standing(c.store.get()).get('r').badly, c.get('r').status], [true, 'manual'])
+  c.store.set((d) => ({ ...d, edges: sound }))
+  await c.engine.runChanged()
+  assert.deepEqual([c.get('r').status, T.standing(c.store.get()).get('r').state, c.calls.filter((x) => x === '/review')], ['manual', 'waiting', []])
+})
+
+test('a condition that still holds what it was given before makes no link wrong', async () => {
+  const c = make([note, { id: 'p', type: 'input.image', params: { url: '/api/infinite-canvas/media/p.png' } }, cond(), pic], [['n', 'text', 'c', 'value']])
+  await c.engine.runAll()
+  assert.deepEqual([c.engine.connect('p', 'image', 'c', 'value'), c.engine.connect('c', 'true', 'i', 'ref')], [true, true])
+  const at = T.standing(c.store.get()).get('i')
+  assert.deepEqual([c.links().length, at.badly, at.state], [2, false, 'maybe'])
 })
 
 test('a copy of a wrong link stays with the right ones beside it', () => {
@@ -192,6 +216,7 @@ test('voices are found in the same way', () => {
   const { groups, pick } = T.choicesOf(c.get('s'), 'voice', { voices: [{ id: 'Anna', lang: 'de_DE' }, { id: 'Tingting', lang: 'zh_CN' }, { id: 'Alex', lang: 'en_US' }, { id: 'Anna', lang: 'de_DE' }] }, c.engine, t) // macOS lists some of its voices twice
   assert.deepEqual(groups.map((g) => g.items.map((x) => x.id)), [[''], ['Tingting'], ['Alex'], ['Anna']])
   pick('Tingting')
+  assert.deepEqual(T.choicesOf(c.get('s'), 'voice', { status: 'loading' }, c.engine, t).groups[0].items.map((x) => x.id), ['', 'Tingting'], 'the one in use, also while the list is not there')
   assert.equal(c.get('s').params.voice, 'Tingting')
 })
 
