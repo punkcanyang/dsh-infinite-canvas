@@ -378,24 +378,6 @@ test('a deleted canvas can be restored with its name', async () => {
   assert.ok(Array.isArray((await get('/boards')).boards))
 })
 
-test('a canvas is never lost when the list cannot be written', async () => {
-  const index = path.join(data, 'boards', 'index.json')
-  const broken = async (run) => { // a folder in its place: the list can be neither read nor replaced
-    const text = fs.readFileSync(index)
-    fs.renameSync(index, `${index}.kept`); fs.mkdirSync(path.join(index, 'x'), { recursive: true })
-    try { return await run() } finally { fs.rmSync(index, { recursive: true }); fs.writeFileSync(index, text); fs.rmSync(`${index}.kept`) }
-  }
-  await post('/boards/safe-1', { name: 'Safe', doc: { version: 2, notes: [], edges: [] } })
-  assert.ok((await broken(() => post('/boards/safe-1/delete', {}))).status >= 500)
-  assert.equal((await get('/boards/safe-1')).meta.name, 'Safe')
-  await post('/boards/safe-1/delete', {})
-  const find = async () => (await get('/trash')).boards.find((b) => b.name === 'Safe')
-  const gone = await find()
-  assert.ok((await broken(() => post('/trash/restore', { file: gone.file }))).status >= 500)
-  assert.deepEqual(await find(), gone)
-  assert.equal((await post('/trash/restore', { file: gone.file })).meta.id, 'safe-1')
-})
-
 test('pictures and clips stored on their side are measured as they are shown', { skip: !ffmpeg && 'ffmpeg is not installed' }, async () => {
   const at = (name) => path.join(data, 'media', name)
   const ff = (...args) => spawnSync('ffmpeg', ['-y', '-loglevel', 'error', ...args])

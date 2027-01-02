@@ -318,6 +318,8 @@ window.__ModuleLoader__.load({
         exportBoard: '导出 JSON', importBoard: '导入', revealFolder: '打开存档文件夹', searchBoards: '搜索画布…',
         trashN: '最近删除 ({n})', restore: '恢复', unnamedBoard: '未命名画布', deletedAt: '{when}删除', boardCount: '共 {n} 张', nodeCount: '{n} 个节点', opened: '已打开', noBoards: '还没有画布', noMatches: '没有匹配的画布',
         noOpenBoards: '没有打开的画布', loading: '加载中…', savedIn: '存档位置：{dir}', saveFailed: '保存失败：{msg}',
+        clashChanged: '这张画布在别处改过，这里的改动还没有存下来', clashGone: '这张画布在别处被删掉了，这里的内容还没有存下来', clashCopy: '把这里的存成副本', clashTake: '放弃这里的改动，载入新版', clashClose: '不留了，关闭分页',
+        unsavedCopy: '另一窗口的改动', damagedBoard: '文件损坏，读不了', 'err.damaged': '这个画布文件损坏了，读不出来。文件还在存档文件夹里', 'err.gone': '这张画布在别处被删掉了',
         importInvalid: '不是有效的画布文件', justNow: '刚刚', minutesAgo: '{n} 分钟前', hoursAgo: '{n} 小时前', daysAgo: '{n} 天前',
         'st.manual': '待人工', 'st.interrupted': '已中断',
         unparseable: '模型的回答读不懂，没有替你做决定', reviewUnparseable: '审核模型的回答读不懂，没有打分，也不会触发重做',
@@ -419,6 +421,8 @@ window.__ModuleLoader__.load({
         exportBoard: 'Export JSON', importBoard: 'Import', revealFolder: 'Show save folder', searchBoards: 'Search canvases…',
         trashN: 'Recently deleted ({n})', restore: 'Restore', unnamedBoard: 'Untitled canvas', deletedAt: 'deleted {when}', boardCount: '{n} total', nodeCount: '{n} nodes', opened: 'Open', noBoards: 'No canvases yet', noMatches: 'No matching canvases',
         noOpenBoards: 'No canvas is open', loading: 'Loading…', savedIn: 'Saved in {dir}', saveFailed: 'Save failed: {msg}',
+        clashChanged: 'This canvas was changed elsewhere. Your changes here are not saved', clashGone: 'This canvas was deleted elsewhere. What is here is not saved', clashCopy: 'Save mine as a copy', clashTake: 'Discard mine and load the new version', clashClose: 'Discard it and close the tab',
+        unsavedCopy: 'changes from another window', damagedBoard: 'Damaged file', 'err.damaged': 'This canvas file is damaged and cannot be read. It is still in the save folder', 'err.gone': 'This canvas was deleted elsewhere',
         importInvalid: 'Not a valid canvas file', justNow: 'just now', minutesAgo: '{n} min ago', hoursAgo: '{n} h ago', daysAgo: '{n} d ago',
         'st.manual': 'Needs you', 'st.interrupted': 'Interrupted',
         unparseable: 'The model\'s reply could not be read, so no branch was chosen', reviewUnparseable: 'The reviewer\'s reply could not be read. Nothing was scored and no redo was started',
@@ -1297,6 +1301,9 @@ window.__ModuleLoader__.load({
 .dic-lib-trash .dic-lib-row{cursor:default}
 .dic-lib-foot{flex:none;padding:8px 14px 10px;border-top:1px solid var(--dsw-alias-border-l1);font-size:11px;color:var(--dsw-alias-label-secondary);
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dic-clash{flex:none;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;font-size:13px;color:var(--dsw-alias-label-primary);
+  background:color-mix(in srgb,#f59e0b 16%,var(--dsw-alias-bg-base));border-bottom:1px solid color-mix(in srgb,#f59e0b 45%,transparent)}
+.dic-clash>span{flex:1;min-width:220px}
 .dic-empty-state{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--dsw-alias-label-secondary)}
 .dic-root{position:relative;flex:1 1 auto;width:100%;height:auto;min-height:0;overflow:hidden;outline:none;
   background-color:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);user-select:none;-webkit-user-select:none;touch-action:none;cursor:default;font-size:13px}
@@ -3978,6 +3985,21 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       const m = migrate(d);
       return { ...withKeys({ ...m, notes: m.notes.map(dropForeignMedia) }), view: m.view && typeof m.view.scale === 'number' ? m.view : { x: 80, y: 80, scale: 1 } };
     }
+    /** A node without what comes and goes while something runs, or `loose`: also without what lies on top of what. */
+    const PASSING = ['running', 'queued', 'interrupted'];
+    const lasting = ({ statusText, streaming, feedback, was, wasError, ...n }, loose) => JSON.stringify({ ...n, ...(PASSING.includes(n.status) ? { status: '', error: null } : {}), ...(loose ? { z: 0 } : {}) });
+    /** What has become different between two states of a canvas: the ids of nodes, and whether links have. Where a window is looking does not count. */
+    function changesIn(before, now, loose) {
+      const old = new Map(before.notes.map((n) => [n.id, n]));
+      const ids = [];
+      for (const n of now.notes) {
+        const was = old.get(n.id);
+        old.delete(n.id);
+        if (!was || (was !== n && lasting(was, loose) !== lasting(n, loose))) ids.push(n.id);
+      }
+      const links = before.edges !== now.edges && JSON.stringify(before.edges) !== JSON.stringify(now.edges);
+      return { ids: [...ids, ...old.keys()], links, any: links || ids.length + old.size > 0 };
+    }
     function removeKey(key) { try { window.localStorage.removeItem(key); } catch (_) { /* ignore */ } }
 
     async function boardApi(path, body, { text, leaving } = {}) {
@@ -3988,9 +4010,12 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         keepalive: !!leaving && new Blob([payload]).size < 60000,
       });
       const j = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(j.error || String(res.status));
+      if (!res.ok) throw Object.assign(new Error(j.error || String(res.status)), { status: res.status, code: j.code });
       return j;
     }
+
+    /** How long a video that was already under way when this window opened the canvas may stay unsaved: a window that started it, and is still open, saves it first. */
+    const FETCHED = { wait: 45000 };
 
     /**
      * Saved canvases live on the Host (one JSON file each); this browser only
@@ -4006,7 +4031,10 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       });
       const library = createStore(() => ({ status: 'loading', boards: [], dir: '' }));
       const saveTabs = () => writeJSON(TABS_KEY, tabs.get());
-      const setMeta = (meta) => library.set((l) => {
+      /** A canvas put in the folder by hand may have no name yet. */
+      const named = (b) => (b.name === undefined || b.name ? b : { ...b, name: b.hint || t('unnamedBoard') });
+      const setMeta = (raw) => library.set((l) => {
+        const meta = named(raw);
         const i = l.boards.findIndex((b) => b.id === meta.id);
         const boards = l.boards.slice();
         if (i >= 0) boards[i] = { ...boards[i], ...meta }; else boards.push(meta);
@@ -4020,7 +4048,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         loadTrash();
         try {
           const j = await boardApi('/boards');
-          library.set({ status: 'ready', boards: j.boards || [], dir: j.dir || '' });
+          library.set({ status: 'ready', boards: (j.boards || []).map(named), dir: j.dir || '' });
           return j.boards || [];
         } catch (e) {
           library.set((l) => ({ ...l, status: 'error', error: String(e.message || e) }));
@@ -4076,62 +4104,156 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         return started;
       }
 
-      function instance(id) {
+      const nameOfBoard = (id) => (library.get().boards.find((b) => b.id === id) || {}).name || t('boardName');
+      const worded = (e) => (e && e.code && t(`err.${e.code}`) !== `err.${e.code}` ? Object.assign(new Error(t(`err.${e.code}`)), { status: e.status, code: e.code }) : e);
+      let serial = 0;
+
+      /** With `given`, a canvas as the Host just answered it, the instance is ready at once. */
+      function instance(id, given) {
         if (instances.has(id)) return instances.get(id);
-        const state = createStore(() => ({ status: 'loading' }));
+        const state = createStore(() => ({ status: 'loading', clash: null }));
         const store = createStore(emptyDoc);
         const toastStore = createStore(() => ({ msg: null }));
-        const engine = createEngine(store, modelStore, toastStore, t, { persist: () => flush(), boardName: () => (library.get().boards.find((b) => b.id === id) || {}).name });
+        let at = id; // changes when this window's version goes on as a canvas of its own
+        const engine = createEngine(store, modelStore, toastStore, t, { persist: () => flush(), boardName: () => (library.get().boards.find((b) => b.id === at) || {}).name });
         let timer = null;
-        let lastSaved = null;
         let loaded = false;
         let saving = Promise.resolve();
+        let base = null; // the canvas when this window and the Host last agreed on it
+        let rev; // what the Host calls that version
+        let unanswered = []; // saves that went out and were not answered: one of them may be what the Host has now
+        let failed = false;
+        let ran = false;
+        const awaited = new Set(); // nodes whose video was already under way when this window opened the canvas
+
+        /** What this window would lose: nothing, when only such videos came in. Every window that has the canvas open fetches those. */
+        const onlyFetched = ({ ids, links }) => { const { undo, redo } = engine.history.can(); return !links && !ran && !undo && !redo && ids.every((x) => awaited.has(x)); };
+        const ownWork = () => { const made = changesIn(base, store.get(), true); return made.any && !onlyFetched(made); };
+        const later = (ms) => { clearTimeout(timer); timer = setTimeout(flush, ms); };
+        const meet = (code) => {
+          const clash = code === 'gone' ? 'gone' : 'changed';
+          if (state.get().clash !== clash) state.set({ status: 'ready', clash });
+        };
+        /** What is in the folder is not what this window started from. Ask, unless there is nothing here that could be lost. */
+        const differs = async (code) => {
+          if (code !== 'gone' && !engine.isRunning() && !ownWork()) {
+            const j = await boardApi(`/boards/${encodeURIComponent(at)}`).catch((e) => e);
+            if (!loaded) return;
+            if (j.doc && !engine.isRunning() && !ownWork()) { renew(inst, at, j); return; }
+            if (!j.doc && j.status !== 404) { later(5000); return; } // no answer
+            if (!j.doc) { meet('gone'); return; }
+          }
+          meet(code);
+        };
+
         /** Resolves to whether the canvas as it is now is on the Host. */
-        const saveNow = async (leaving) => {
+        const saveNow = async ({ leaving, fetched } = {}) => {
           clearTimeout(timer);
           if (!loaded) return false;
-          const text = JSON.stringify(store.get());
-          if (text === lastSaved) return true;
-          lastSaved = text;
+          const now = store.get();
+          if (now === base) return true;
+          const made = changesIn(base, now);
+          const { clash } = state.get();
+          if (!made.any && !engine.isRunning()) {
+            const { view } = now;
+            if (!clash && JSON.stringify(view) !== JSON.stringify(base.view)) {
+              try { await boardApi(`/boards/${at}`, { view }, { leaving }); if (loaded) base = { ...base, view }; } catch (e) { if (loaded && e.status === 404) meet('gone'); /* otherwise it goes along with the next change */ }
+            }
+            return true;
+          }
+          if (clash && !leaving) return false;
+          if (made.any && onlyFetched(made) && !leaving && !fetched) { clearTimeout(timer); timer = setTimeout(() => flush({ fetched: true }), FETCHED.wait); return false; }
+          const mark = uid();
+          const body = { doc: now, base: rev, mark, after: unanswered.length ? unanswered : undefined };
+          // Nobody can be asked any more when the page closes, so the Host keeps this version beside the other one.
+          if (leaving && ownWork()) body.copyAs = `${nameOfBoard(at)} ${t('unsavedCopy')}`;
+          unanswered = [...unanswered, mark].slice(-20);
           try {
-            setMeta((await boardApi(`/boards/${id}`, undefined, { text: `{"doc":${text}}`, leaving })).meta);
+            const j = await boardApi(`/boards/${at}`, body, { leaving });
+            base = now; rev = j.rev; unanswered = []; failed = false;
+            setMeta(j.meta);
             return true;
           } catch (e) {
-            if (lastSaved === text) lastSaved = null;
             if (!loaded) return false;
+            if (e.code === 'changed' || e.code === 'gone') { unanswered = []; await differs(e.code); return false; }
+            failed = true;
             toastStore.set({ msg: tf(t, 'saveFailed', { msg: e.message }) });
-            clearTimeout(timer);
-            timer = setTimeout(flush, 5000);
+            later(5000);
             return false;
           }
         };
         /** Saves go out one after another, so an older copy can never land on top of a newer one. */
-        const flush = () => { clearTimeout(timer); saving = saving.then(() => saveNow(false)); return saving; };
-        const offSave = store.subscribe(() => { if (loaded) { clearTimeout(timer); timer = setTimeout(flush, 600); } });
+        const flush = (how) => { clearTimeout(timer); saving = saving.then(() => saveNow(how)); return saving; };
+        const offSave = store.subscribe(() => { if (loaded) later(600); });
         const offRun = engine.runState.subscribe(() => {
           const r = engine.runState.get().running;
-          running.set((m) => (!!m[id] === r ? m : { ...m, [id]: r }));
+          if (r) ran = true;
+          running.set((m) => (!!m[at] === r ? m : { ...m, [at]: r }));
         });
-        boardApi(`/boards/${encodeURIComponent(id)}`)
-          .then((j) => {
-            const doc = normalizeDoc(j.doc) || emptyDoc();
-            store.set(doc);
-            lastSaved = JSON.stringify(doc);
-            loaded = true;
-            engine.recover();
-            state.set({ status: 'ready' });
-          })
-          .catch((e) => state.set({ status: 'error', error: String(e.message || e) }));
+        const ready = (j) => {
+          store.set(normalizeDoc(j.doc) || emptyDoc());
+          rev = j.rev;
+          engine.recover();
+          base = store.get(); // what recovering changed is not a change of this window's: another one may still be running it
+          for (const n of base.notes) if (n.job) awaited.add(n.id);
+          loaded = true;
+          state.set({ status: 'ready', clash: null });
+        };
+        const stop = () => { offSave(); offRun(); loaded = false; clearTimeout(timer); engine.dispose(); };
         const inst = {
-          state, store, toastStore, engine, flush,
+          key: `i${serial += 1}`, state, store, toastStore, engine, flush,
+          /** Whether something here would be lost if the window closed now. */
+          unsaved: () => loaded && (failed || !!state.get().clash) && ownWork(),
+          /** After this window was away: take over what has been changed elsewhere, if nothing has been changed here. */
+          check() {
+            saving = saving.then(async () => {
+              if (!loaded || !rev || state.get().clash || engine.isRunning()) return;
+              const j = await boardApi(`/boards/${encodeURIComponent(at)}?have=${rev}`).catch((e) => e);
+              if (!loaded || j.same || state.get().clash) return;
+              if (j.status === 404) { meet('gone'); return; }
+              if (!j.doc || engine.isRunning() || ownWork()) return; // its own save will find out
+              renew(inst, at, j);
+            });
+            return saving;
+          },
+          /** Save this window's version as a new canvas, and go on as that one. */
+          copy(name) {
+            const made = saving.then(async () => {
+              const [to, now] = [uid(), store.get()];
+              const j = await boardApi(`/boards/${to}`, { name, doc: now });
+              at = to; base = now; rev = j.rev; unanswered = []; failed = false;
+              state.set({ status: 'ready', clash: null });
+              if (store.get() !== base) later(600);
+              return j.meta;
+            });
+            saving = made.catch(() => {});
+            return made;
+          },
           // Saved as it stands, before stopping: a run cut short here is recovered when the canvas is next opened.
           // Nothing is retried after that: a later copy of this canvas may already have been edited.
-          dispose() { offSave(); offRun(); const saved = saveNow(true); loaded = false; engine.dispose(); return saved; },
-          /** Forget a canvas: nothing it still does may save it again. With `keep` it is saved as it stands first, because a deleted canvas can be restored. */
-          async drop(keep) { offSave(); offRun(); if (keep) await flush(); loaded = false; clearTimeout(timer); engine.dispose(); await saving; },
+          dispose() { const saved = saveNow({ leaving: true }); stop(); return saved; },
+          /** Forget a canvas: nothing it still does may save it again. */
+          async drop() { stop(); await saving; },
         };
         instances.set(id, inst);
+        if (given) ready(given);
+        else boardApi(`/boards/${encodeURIComponent(id)}`).then(ready).catch((e) => { stop(); state.set({ status: 'error', error: String(worded(e).message || e) }); });
         return inst;
+      }
+
+      /** Replace what this window has of a canvas with what the Host has now. It keeps looking where it was. */
+      function renew(inst, id, j) {
+        const { view } = inst.store.get();
+        if (instances.get(id) !== inst) return;
+        instances.delete(id);
+        inst.drop();
+        instance(id, { ...j, doc: { ...j.doc, view } });
+        setMeta(j.meta);
+      }
+      /** A canvas that is no longer there. */
+      function forget(id) {
+        running.set((m) => { if (!(id in m)) return m; const n = { ...m }; delete n[id]; return n; });
+        library.set((l) => ({ ...l, boards: l.boards.filter((b) => b.id !== id) }));
       }
 
       function nextName() {
@@ -4142,6 +4264,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       }
 
       function open(id) {
+        if (instances.has(id)) instances.get(id).check();
         tabs.set((s) => ({ open: s.open.includes(id) ? s.open : [...s.open, id], active: id }));
         saveTabs();
       }
@@ -4174,12 +4297,12 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
 
       return {
         tabs, library, trash, running, instance, start, refresh, open, close, create,
-        select(id) { tabs.set((s) => ({ ...s, active: id })); saveTabs(); },
+        select(id) { if (instances.has(id)) instances.get(id).check(); tabs.set((s) => ({ ...s, active: id })); saveTabs(); },
         async rename(id, name) {
           const clean = String(name || '').trim().slice(0, 80);
           if (!clean) return;
           setMeta({ id, name: clean });
-          setMeta((await boardApi(`/boards/${id}`, { name: clean })).meta);
+          try { setMeta((await boardApi(`/boards/${id}`, { name: clean })).meta); } catch (e) { refresh(); throw worded(e); }
         },
         async duplicate(id) {
           const copy = JSON.parse(JSON.stringify(await docOf(id)));
@@ -4190,18 +4313,46 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           const inst = instances.get(id);
           instances.delete(id); // before the tab closes, so closing does not save it
           close(id);
-          if (inst) await inst.drop(true);
-          running.set((m) => { if (!(id in m)) return m; const n = { ...m }; delete n[id]; return n; });
-          library.set((l) => ({ ...l, boards: l.boards.filter((b) => b.id !== id) }));
+          if (inst) {
+            await inst.flush(); // as it stands, because a deleted canvas can be restored
+            if (inst.unsaved() && inst.state.get().clash) { // the one in the folder is another one: both are kept among the deleted
+              const meta = await inst.copy(`${nameOfBoard(id)} ${t('copySuffix')}`);
+              await boardApi(`/boards/${meta.id}/delete`, {});
+            }
+            await inst.drop();
+          }
+          forget(id);
           await boardApi(`/boards/${id}/delete`, {});
           await loadTrash();
         },
+        /** Somebody else changed or deleted this canvas: what this window has goes on as a canvas of its own, with whatever it is running. */
+        async keepMine(id) {
+          const inst = instances.get(id);
+          const gone = inst.state.get().clash === 'gone';
+          const meta = await inst.copy(`${nameOfBoard(id)} ${t('copySuffix')}`);
+          instances.delete(id);
+          instances.set(meta.id, inst);
+          running.set((m) => { const { [id]: runs, ...rest } = m; return runs ? { ...rest, [meta.id]: runs } : rest; });
+          setMeta(meta);
+          tabs.set((s) => ({ open: s.open.flatMap((x) => (x === id ? (gone ? [meta.id] : [id, meta.id]) : [x])), active: meta.id }));
+          if (gone) forget(id);
+          saveTabs();
+        },
+        /** Let go of what this window has, in favour of what is in the folder. */
+        async takeTheirs(id) {
+          const inst = instances.get(id);
+          if (inst.state.get().clash === 'gone') { instances.delete(id); inst.drop(); close(id); forget(id); return; }
+          const j = await boardApi(`/boards/${encodeURIComponent(id)}`).catch((e) => { if (e.status === 404) inst.state.set({ status: 'ready', clash: 'gone' }); throw worded(e); });
+          renew(inst, id, j);
+        },
+        checkAll() { for (const inst of instances.values()) inst.check(); },
+        unsaved: () => [...instances.values()].some((inst) => inst.unsaved()),
         /** Bring a deleted canvas back and open it. */
         async restore(file, name) {
           const { meta } = await boardApi('/trash/restore', { file, name });
           const old = instances.get(meta.id); // as this window knew it before another one deleted it
           instances.delete(meta.id);
-          if (old) await old.drop(false);
+          if (old) await old.drop();
           setMeta(meta);
           open(meta.id);
           await loadTrash();
@@ -4295,7 +4446,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
             running ? h('span', { className: 'dic-spin', title: t('boardRunning') }) : null,
             board.name,
             isOpen ? h('span', { className: 'dic-lib-badge' }, t('opened')) : null),
-        h('div', { className: 'dic-meta' }, [relTime(board.updatedAt, t), tf(t, 'nodeCount', { n: board.nodes || 0 })].filter(Boolean).join(' · '))),
+        h('div', { className: 'dic-meta' }, [relTime(board.updatedAt, t), board.damaged ? t('damagedBoard') : tf(t, 'nodeCount', { n: board.nodes || 0 })].filter(Boolean).join(' · '))),
       h('div', { className: 'dic-lib-actions', onClick: (e) => e.stopPropagation() },
         iconBtn(t('rename'), () => setEditing(true), ICON_EDIT(13)),
         iconBtn(t('duplicateBoard'), act(() => boards.duplicate(board.id)), ICONS.copy(13), { disabled: busy }),
@@ -4360,12 +4511,31 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
       }
     }
 
+    /** This canvas is another one in the folder by now: which is to stay? */
+    function Clash({ id, clash, t, boards }) {
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState(null);
+      const act = (fn) => async () => { setBusy(true); setError(null); try { await fn(id); } catch (e) { setError(String(e.message || e)); } finally { setBusy(false); } };
+      return h('div', { className: 'dic-clash', role: 'alert' },
+        h('span', null, t(clash === 'gone' ? 'clashGone' : 'clashChanged'), error ? h('span', { className: 'dic-err' }, ` ${error}`) : null),
+        h('button', { type: 'button', className: 'dic-primary', disabled: busy, onClick: act(boards.keepMine) }, t('clashCopy')),
+        h('button', { type: 'button', className: 'dic-ghost', disabled: busy, onClick: act(boards.takeTheirs) }, t(clash === 'gone' ? 'clashClose' : 'clashTake')));
+    }
+
     function BoardsPage({ t, boards, modelStore }) {
       const tabsState = useSyncExternalStore(boards.tabs.subscribe, () => boards.tabs.get());
       const lib = useSyncExternalStore(boards.library.subscribe, () => boards.library.get());
       const running = useSyncExternalStore(boards.running.subscribe, () => boards.running.get());
       const [libOpen, setLibOpen] = useState(false);
       useEffect(() => { boards.start(); }, [boards]);
+      useEffect(() => { // somebody may have changed a canvas in another window since this one was looked at
+        const back = () => { if (document.visibilityState !== 'hidden') boards.checkAll(); };
+        const leave = (e) => { if (boards.unsaved()) e.preventDefault(); };
+        window.addEventListener('focus', back);
+        document.addEventListener('visibilitychange', back);
+        window.addEventListener('beforeunload', leave);
+        return () => { window.removeEventListener('focus', back); document.removeEventListener('visibilitychange', back); window.removeEventListener('beforeunload', leave); };
+      }, [boards]);
       const metaOf = (id) => lib.boards.find((b) => b.id === id) || { id, name: '…' };
       const active = tabsState.active && tabsState.open.includes(tabsState.active) ? tabsState.active : tabsState.open[0];
       const inst = active ? boards.instance(active) : null;
@@ -4395,7 +4565,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
         body = h('div', { className: 'dic-empty-state' }, h('div', { className: 'dic-err' }, instState.error),
           h('button', { type: 'button', className: 'dic-ghost', onClick: () => boards.close(active) }, t('closeTab')));
       } else {
-        body = h(Guard, { key: active, t, onClose: () => boards.close(active) }, h(CanvasPage, { t, store: inst.store, modelStore, toastStore: inst.toastStore, engine: inst.engine }));
+        body = h(Guard, { key: inst.key, t, onClose: () => boards.close(active) }, h(CanvasPage, { t, store: inst.store, modelStore, toastStore: inst.toastStore, engine: inst.engine }));
       }
       return h('div', { className: 'dic-shell', onKeyDown },
         h('style', null, CSS),
@@ -4407,6 +4577,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
           h('span', { className: 'dic-sep' }),
           tabsState.open.map((id) => h(BoardTab, { key: id, board: metaOf(id), active: id === active, running: !!running[id], t, boards })),
           h('button', { type: 'button', className: 'dic-tab-add', title: t('newBoard'), 'aria-label': t('newBoard'), onClick: () => boards.create() }, ICONS.plus(14))),
+        instState && instState.clash ? h(Clash, { key: active, id: active, clash: instState.clash, t, boards }) : null,
         h('div', { className: 'dic-stage' },
           body,
           libOpen ? h(Library, { t, boards, tabsState, running, onClose: () => setLibOpen(false) }) : null));
@@ -4415,7 +4586,7 @@ a.dic-ghost{display:inline-flex;align-items:center;text-decoration:none;box-sizi
     // ------------------------------------------------------------ plugin
 
     if (typeof window !== 'undefined' && window.__IC_TEST__) {
-      window.__IC_TEST__ = { createEngine, createStore, createBoards, migrate, MODULES, outputsOf, inputsOf, compatible, setLimits, withoutRuns, normalizeDoc, standing, outline, summary, POLL, HISTORY, copyNodes, readNodes, resultsOf, chosenOf, Pictures, ConfirmRun, nameOf };
+      window.__IC_TEST__ = { createEngine, createStore, createBoards, migrate, MODULES, outputsOf, inputsOf, compatible, setLimits, withoutRuns, normalizeDoc, standing, outline, summary, POLL, HISTORY, FETCHED, changesIn, copyNodes, readNodes, resultsOf, chosenOf, Pictures, ConfirmRun, nameOf };
     }
 
     return {

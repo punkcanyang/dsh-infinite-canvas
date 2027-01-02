@@ -6,6 +6,7 @@
  * rerank, upload). Model calls go to an OpenAI-compatible gateway (Magpie by
  * default); generated and uploaded media are stored on disk and served back
  * from /api/infinite-canvas/media/<name>. Films are cut on this machine; see film.js.
+ * Canvases are kept as files; see boards.js.
  *
  * Two rules protect the user's money:
  * - a model reply that cannot be parsed is an error, never a score or a choice;
@@ -13,7 +14,7 @@
  *   it, so a page that reloads half-way can always find its job again.
  */
 import { promises as fsp, createReadStream, createWriteStream } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { lookup } from 'node:dns/promises'
 import { BlockList, isIP } from 'node:net'
@@ -22,6 +23,7 @@ import { execFile } from 'node:child_process'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createFilms } from './film.js'
+import { createBoards, writeAtomic } from './boards.js'
 
 export const inject = ['webServer']
 
@@ -1040,140 +1042,10 @@ export function apply(ctx, config = {}) {
 
   // ------------------------------------------------------------ saved canvases
 
-  const boardsDir = config.boardsDir || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'infinite-canvas', 'boards')
-  const indexFile = join(boardsDir, 'index.json')
-  const validId = (id) => typeof id === 'string' && /^(?!index$)[\w-]{1,64}$/i.test(id) // index.json is the list itself
-  let indexQueue = Promise.resolve()
+  const boardsDir = config.boardsDir || join(dataDir, 'boards')
+  const boards = createBoards({ boardsDir })
+  const tell = (res, { status, body }) => sendJson(res, status, body)
 
-  async function writeAtomic(file, text) {
-    await fsp.mkdir(dirname(file), { recursive: true })
-    const tmp = `${file}.${randomUUID().slice(0, 8)}.tmp`
-    await fsp.writeFile(tmp, text)
-    await fsp.rename(tmp, file)
-  }
-  async function readIndex() {
-    try {
-      const j = JSON.parse(await fsp.readFile(indexFile, 'utf8'))
-      return Array.isArray(j.boards) ? j.boards : []
-    } catch { return [] }
-  }
-  /**
-   * Serialise index edits so concurrent saves never drop each other's entries. A change that also moved files
-   * returns `undo`, to put them back when the list cannot be written, and `done`, for what may only go once it is.
-   */
-  function editIndex(change) {
-    const next = indexQueue.then(async () => {
-      const boards = await readIndex()
-      const result = await change(boards)
-      try {
-        await writeAtomic(indexFile, JSON.stringify({ version: 1, boards: result.boards }, null, 2))
-      } catch (e) {
-        if (result.undo) await result.undo()
-        throw e
-      }
-      if (result.done) await result.done().catch(() => {})
-      return result.value
-    })
-    indexQueue = next.catch(() => {})
-    return next
-  }
-  const metaOf = (doc) => ({
-    nodes: Array.isArray(doc && doc.notes) ? doc.notes.length : 0,
-    edges: Array.isArray(doc && doc.edges) ? doc.edges.length : 0,
-  })
-
-  async function listBoards(res) {
-    sendJson(res, 200, { dir: boardsDir, boards: await readIndex() })
-  }
-  async function getBoard(res, id) {
-    if (!validId(id)) return sendJson(res, 400, { error: 'bad id' })
-    const meta = (await readIndex()).find((b) => b.id === id)
-    let doc
-    try { doc = JSON.parse(await fsp.readFile(join(boardsDir, `${id}.json`), 'utf8')) } catch { return sendJson(res, 404, { error: 'not found' }) }
-    sendJson(res, 200, { meta, doc })
-  }
-  async function saveBoard(res, id, body) {
-    if (!validId(id)) return sendJson(res, 400, { error: 'bad id' })
-    const now = Date.now()
-    if (body.doc !== undefined) {
-      if (!body.doc || !Array.isArray(body.doc.notes)) return sendJson(res, 400, { error: 'invalid canvas document' })
-      await writeAtomic(join(boardsDir, `${id}.json`), JSON.stringify(body.doc))
-    }
-    const meta = await editIndex((boards) => {
-      const i = boards.findIndex((b) => b.id === id)
-      const prev = i >= 0 ? boards[i] : { id, name: 'Canvas', createdAt: now }
-      const entry = { ...prev, updatedAt: now }
-      if (typeof body.name === 'string' && body.name.trim()) entry.name = body.name.trim().slice(0, 80)
-      if (body.doc !== undefined) Object.assign(entry, metaOf(body.doc))
-      const list = boards.slice()
-      if (i >= 0) list[i] = entry; else list.push(entry)
-      return { boards: list, value: entry }
-    })
-    sendJson(res, 200, { meta })
-  }
-  // Deleted canvases are moved to .trash as <id>-<time>.json, with their entry of the list beside them in <id>-<time>.meta.json.
-  const trashDir = join(boardsDir, '.trash')
-  const TRASHED = /^([\w-]{1,64})-(\d{13})\.json$/
-  const metaFile = (file) => join(trashDir, file.replace(/\.json$/, '.meta.json'))
-  async function deleteBoard(res, id) {
-    if (!validId(id)) return sendJson(res, 400, { error: 'bad id' })
-    await fsp.mkdir(trashDir, { recursive: true })
-    await editIndex(async (boards) => {
-      const file = `${id}-${Date.now()}.json`
-      const entry = boards.find((b) => b.id === id)
-      if (entry) await writeAtomic(metaFile(file), JSON.stringify(entry))
-      const moved = await fsp.rename(join(boardsDir, `${id}.json`), join(trashDir, file)).then(() => true, async (e) => {
-        await fsp.rm(metaFile(file), { force: true })
-        if (e.code !== 'ENOENT') throw e
-        return false
-      })
-      return {
-        boards: boards.filter((b) => b.id !== id),
-        undo: async () => { if (moved) { await fsp.rename(join(trashDir, file), join(boardsDir, `${id}.json`)); await fsp.rm(metaFile(file), { force: true }) } },
-      }
-    })
-    sendJson(res, 200, { ok: true })
-  }
-  async function listTrash(res) {
-    const names = await fsp.readdir(trashDir).catch(() => [])
-    const found = await Promise.all(names.map(async (file) => {
-      const m = TRASHED.exec(file)
-      if (!m) return null
-      const entry = { file, deletedAt: Number(m[2]) }
-      try {
-        const { name, nodes } = JSON.parse(await fsp.readFile(metaFile(file), 'utf8'))
-        return { ...entry, name: String(name || ''), nodes: Number(nodes) || 0 }
-      } catch { /* deleted by an earlier version, which did not keep the name: tell it by its first note */ }
-      try {
-        const doc = JSON.parse(await fsp.readFile(join(trashDir, file), 'utf8'))
-        const note = (doc.notes || []).find((n) => n && typeof n.text === 'string' && n.text.trim())
-        return { ...entry, name: '', hint: note ? note.text.trim().split('\n')[0].slice(0, 40) : '', nodes: metaOf(doc).nodes }
-      } catch { return null }
-    }))
-    sendJson(res, 200, { boards: found.filter(Boolean).sort((a, b) => b.deletedAt - a.deletedAt) })
-  }
-  async function restoreBoard(res, body) {
-    const file = String(body.file || '')
-    const m = TRASHED.exec(file)
-    if (!m) return sendJson(res, 400, { error: 'bad name' })
-    const from = join(trashDir, file)
-    const meta = await editIndex(async (boards) => {
-      let doc
-      try { doc = JSON.parse(await fsp.readFile(from, 'utf8')) } catch { return { boards, value: null } }
-      const kept = await fsp.readFile(metaFile(file), 'utf8').then(JSON.parse).catch(() => ({}))
-      // The same canvas may have been restored before and deleted again, or still be there.
-      const taken = !validId(m[1]) || boards.some((b) => b.id === m[1]) || await fsp.access(join(boardsDir, `${m[1]}.json`)).then(() => true, () => false)
-      const id = taken ? randomUUID() : m[1]
-      const now = Date.now()
-      const name = String(kept.name || body.name || 'Canvas').trim().slice(0, 80)
-      const entry = { id, name, createdAt: Number(kept.createdAt) || now, updatedAt: now, ...metaOf(doc) }
-      const to = join(boardsDir, `${id}.json`)
-      await fsp.rename(from, to)
-      return { boards: [...boards, entry], value: entry, undo: () => fsp.rename(to, from), done: () => fsp.rm(metaFile(file), { force: true }) }
-    })
-    if (!meta) return sendJson(res, 404, { error: 'not found' })
-    sendJson(res, 200, { meta })
-  }
   async function revealBoards(res) {
     await fsp.mkdir(boardsDir, { recursive: true })
     const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open'
@@ -1183,7 +1055,7 @@ export function apply(ctx, config = {}) {
 
   const POST_ROUTES = {
     '/boards/reveal': (req, res) => revealBoards(res),
-    '/trash/restore': (req, res, body) => restoreBoard(res, body),
+    '/trash/restore': async (req, res, body) => tell(res, await boards.restore(body)),
     '/text': (req, res, body) => generateText(req, res, body),
     '/decide': (req, res, body, signal) => decide(res, body, signal),
     '/image': (req, res, body, signal) => generateImage(res, body, signal),
@@ -1221,14 +1093,14 @@ export function apply(ctx, config = {}) {
       if (method === 'GET' && sub === '/models') return sendJson(res, 200, { ...await listModels(), limits })
       if (method === 'GET' && sub.startsWith('/video/')) return await videoStatus(res, decodeURIComponent(sub.slice(7)))
       if (method === 'GET' && sub.startsWith('/video-request/')) return await findVideo(res, decodeURIComponent(sub.slice(15)))
-      if (method === 'GET' && sub === '/boards') return await listBoards(res)
-      if (method === 'GET' && sub === '/trash') return await listTrash(res)
-      if (method === 'GET' && sub.startsWith('/boards/')) return await getBoard(res, decodeURIComponent(sub.slice(8)))
+      if (method === 'GET' && sub === '/boards') return sendJson(res, 200, { dir: boardsDir, boards: await boards.list() })
+      if (method === 'GET' && sub === '/trash') return sendJson(res, 200, { boards: await boards.listTrash() })
+      if (method === 'GET' && sub.startsWith('/boards/')) return tell(res, await boards.get(decodeURIComponent(sub.slice(8)), url.searchParams.get('have')))
       const boardOp = /^\/boards\/([\w-]{1,64})(\/delete)?$/.exec(sub)
       if (method === 'POST' && boardOp && boardOp[1] !== 'reveal') {
         if (!sameOrigin(req)) return sendJson(res, 403, { error: 'forbidden' })
-        if (boardOp[2]) return await deleteBoard(res, boardOp[1])
-        return await saveBoard(res, boardOp[1], await readJson(req, 20 * 1024 * 1024))
+        if (boardOp[2]) return tell(res, await boards.remove(boardOp[1]))
+        return tell(res, await boards.save(boardOp[1], await readJson(req, 20 * 1024 * 1024)))
       }
       if (method === 'POST' && sub === '/upload') {
         if (!sameOrigin(req)) return sendJson(res, 403, { error: 'forbidden' })

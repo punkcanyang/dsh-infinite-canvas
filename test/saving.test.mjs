@@ -1,0 +1,304 @@
+// Two windows of the browser half against the real Host half, with the files in a folder of their own. No model is called.
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { apply } from '../index.js'
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-saving-'))
+const dir = path.join(home, 'infinite-canvas', 'boards')
+const source = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+const tick = (ms) => new Promise((r) => setTimeout(r, ms))
+const until = async (check, label = 'condition') => { for (let i = 0; i < 400; i += 1) { if (await check()) return; await tick(5) } throw new Error(`timed out waiting for ${label}`) }
+let server
+let base
+before(async () => {
+  process.env.DSH_HOME = home
+  let handler
+  apply({ effect: (f) => f(), webServer: { register: (r) => { handler = r.handler } } }, { baseURL: 'http://127.0.0.1:9' })
+  server = http.createServer((q, s) => handler(q, s))
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  base = `http://127.0.0.1:${server.address().port}`
+})
+after(() => { server.closeAllConnections(); server.close(); fs.rmSync(home, { recursive: true, force: true }) })
+
+const api = async (p, body) => { const r = await fetch(`${base}/api/infinite-canvas${p}`, body && { method: 'POST', headers: { 'x-infinite-canvas': '1' }, body: JSON.stringify(body) }); return { status: r.status, ...(await r.json()) } }
+const note = (id, text, more) => ({ id, type: 'note', text, x: 0, y: 0, w: 200, h: 120, ...more })
+const doc = (...notes) => ({ version: 2, notes, edges: [], view: { x: 0, y: 0, scale: 1 } })
+const onDisk = (file) => JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'))
+const listed = async () => (await api('/boards')).boards
+const textsOf = (d) => d.notes.map((n) => n.text)
+
+/** A browser window with a page of its own. `net` may hold back, drop or answer a request. */
+function openWindow(net = {}) {
+  const storage = {}
+  const sent = []
+  let mod
+  const window = {
+    __IC_TEST__: true,
+    localStorage: { getItem: (k) => storage[k] ?? null, setItem: (k, v) => { storage[k] = v }, removeItem: (k) => { delete storage[k] } },
+    __ModuleLoader__: { load(m) { mod = m } },
+  }
+  const go = async (url, opts = {}) => {
+    const call = { path: String(url).replace('/api/infinite-canvas', ''), body: opts.body ? JSON.parse(opts.body) : undefined }
+    sent.push(call)
+    const made = net.before && await net.before(call)
+    if (made) return made
+    const res = await fetch(base + url, opts)
+    if (net.after) await net.after(call, res)
+    return res
+  }
+  const sooner = (fn, ms, ...rest) => setTimeout(fn, Math.min(ms || 0, 8), ...rest)
+  new Function('window', 'fetch', 'setTimeout', source)(window, go, sooner)
+  mod.factory(() => ({ createElement() {} }))
+  const T = window.__IC_TEST__
+  const boards = T.createBoards((k) => k, T.createStore(() => ({ status: 'idle' })))
+  return {
+    T, boards, sent, net,
+    async open(id) { await boards.start(); boards.open(id); const inst = boards.instance(id); await until(() => inst.state.get().status === 'ready', 'the canvas'); return inst },
+    write: (inst, id, text) => inst.engine.edit(id, { text }),
+    saves: () => sent.filter((c) => /^\/boards\/[\w-]+$/.test(c.path) && c.body && c.body.doc),
+  }
+}
+const clash = (inst) => inst.state.get().clash
+async function two(id, ...notes) {
+  await api(`/boards/${id}`, { name: id, doc: doc(...notes) })
+  const [a, b] = [openWindow(), openWindow()]
+  return { a, b, ia: await a.open(id), ib: await b.open(id) }
+}
+
+test('two windows that save one after the other: nothing disappears unseen, and both can be kept', async () => {
+  const { a, b, ia, ib } = await two('both', note('n', '0'))
+  a.write(ia, 'n', 'from a'); await ia.flush()
+  b.write(ib, 'n', 'from b'); assert.equal(await ib.flush(), false)
+  assert.equal(clash(ib), 'changed')
+  assert.deepEqual(textsOf(onDisk('both.json')), ['from a'])
+  const count = b.saves().length
+  b.write(ib, 'n', 'from b, more'); await tick(40)
+  assert.equal(b.saves().length, count, 'nothing is tried again until somebody has decided')
+  await b.boards.keepMine('both')
+  const { open, active } = b.boards.tabs.get()
+  assert.equal(open[open.indexOf('both') + 1], active)
+  assert.equal(b.boards.instance(active), ib, 'the window goes on with what it had')
+  assert.equal(clash(ib), null)
+  assert.deepEqual([textsOf(onDisk('both.json')), textsOf(onDisk(`${active}.json`))], [['from a'], ['from b, more']])
+  b.write(ib, 'n', 'later'); await ib.flush()
+  assert.deepEqual([textsOf(onDisk('both.json')), textsOf(onDisk(`${active}.json`))], [['from a'], ['later']])
+  const again = b.boards.instance('both'); await until(() => again.state.get().status === 'ready')
+  assert.deepEqual(textsOf(again.store.get()), ['from a'])
+})
+
+test('the newer version can be loaded instead, and is what the window saves from then on', async () => {
+  const { a, b, ia, ib } = await two('theirs', note('n', '0'))
+  a.write(ia, 'n', 'one'); await ia.flush()
+  b.write(ib, 'n', 'x'); await ib.flush()
+  a.write(ia, 'n', 'two'); await ia.flush()
+  await b.boards.takeTheirs('theirs')
+  const now = b.boards.instance('theirs')
+  assert.notEqual(now, ib)
+  assert.deepEqual([textsOf(now.store.get()), clash(now)], [['two'], null])
+  b.write(now, 'n', 'three'); assert.equal(await now.flush(), true)
+  assert.deepEqual(textsOf(onDisk('theirs.json')), ['three'])
+  ib.engine.update('n', { text: 'ghost' }); await tick(30)
+  assert.deepEqual(textsOf(onDisk('theirs.json')), ['three'])
+})
+
+test('looking, opening and bringing a node to the front are nobody\'s business', async () => {
+  const { a, b, ia, ib } = await two('look', note('n', '0'), note('m', '1'), { id: 'v', type: 'llm', status: 'running', params: {}, outputs: {}, x: 0, y: 0, w: 300, h: 300 })
+  assert.equal(ib.store.get().notes[2].status, 'interrupted')
+  await tick(40)
+  assert.equal(a.saves().length + b.saves().length, 0, 'opening saves nothing')
+  assert.equal(onDisk('look.json').notes[2].status, 'running')
+  ib.store.set((d) => ({ ...d, view: { x: 5, y: 6, scale: 2 } })); await ib.flush()
+  assert.deepEqual([b.saves().length, onDisk('look.json').view], [0, { x: 5, y: 6, scale: 2 }])
+  a.write(ia, 'n', 'a'); assert.equal(await ia.flush(), true, 'the other window can still save')
+  ib.store.set((d) => ({ ...d, notes: d.notes.map((n) => (n.id === 'm' ? { ...n, z: 9 } : n)) })); await ib.flush()
+  const now = b.boards.instance('look')
+  assert.deepEqual([clash(ib), textsOf(now.store.get())[0], now.store.get().view], [null, 'a', { x: 5, y: 6, scale: 2 }])
+})
+
+test('a window that is looked at again has what was changed elsewhere, unless it has changes of its own', async () => {
+  const { a, b, ia, ib } = await two('back', note('n', '0'))
+  a.write(ia, 'n', 'new'); await ia.flush()
+  b.boards.checkAll(); await until(() => b.boards.instance('back') !== ib)
+  assert.deepEqual(textsOf(b.boards.instance('back').store.get()), ['new'])
+  const sent = a.sent.length
+  a.boards.checkAll(); await until(() => a.sent.length > sent); await tick(10)
+  assert.equal(a.boards.instance('back'), ia, 'its own version is the one in the folder')
+  a.write(ia, 'n', 'newer'); await ia.flush()
+  const was = b.boards.instance('back')
+  b.write(was, 'n', 'mine'); await was.check(); await was.flush()
+  assert.deepEqual([textsOf(was.store.get()), clash(was)], [['mine'], 'changed'])
+})
+
+test('one window never gets in its own way', async () => {
+  let slow = true
+  const w = openWindow({ after: async (c) => { if (slow && c.body && c.body.doc) { slow = false; await tick(40) } } })
+  await api('/boards/alone', { name: 'alone', doc: doc(note('n', '0')) })
+  const inst = await w.open('alone')
+  w.write(inst, 'n', '1'); const first = inst.flush(); await tick(5)
+  w.write(inst, 'n', '2'); const second = inst.flush()
+  await w.boards.rename('alone', 'another name')
+  assert.deepEqual([await first, await second], [true, true])
+  w.write(inst, 'n', '3'); assert.equal(await inst.flush(), true)
+  assert.deepEqual([onDisk('alone.json').name, textsOf(onDisk('alone.json')), clash(inst)], ['another name', ['3'], null])
+})
+
+test('a save whose answer got lost is recognised', async () => {
+  let lose = true
+  const w = openWindow({ after: (c) => { if (lose && c.body && c.body.doc) { lose = false; throw new TypeError('network') } } })
+  await api('/boards/lost', { name: 'lost', doc: doc(note('n', '0')) })
+  const inst = await w.open('lost')
+  w.write(inst, 'n', '1'); assert.equal(await inst.flush(), false)
+  assert.deepEqual(textsOf(onDisk('lost.json')), ['1'])
+  w.write(inst, 'n', '2'); assert.equal(await inst.flush(), true)
+  assert.deepEqual([textsOf(onDisk('lost.json')), clash(inst)], [['2'], null])
+})
+
+test('closing a window in the middle of a save leaves one canvas with the last state', async () => {
+  const w = openWindow({ before: async (c) => { if (c.body && c.body.doc && !c.body.copyAs) await tick(30) } })
+  await api('/boards/leave', { name: 'leave', doc: doc(note('n', '0')) })
+  const inst = await w.open('leave')
+  w.write(inst, 'n', '1'); inst.flush(); await tick(5)
+  w.write(inst, 'n', '2'); w.boards.disposeAll(); await tick(80)
+  assert.deepEqual([textsOf(onDisk('leave.json')), (await listed()).filter((b) => b.name.startsWith('leave')).length], [['2'], 1])
+})
+
+test('closing a window that nobody can be asked about any more keeps its version as a copy', async () => {
+  for (const asked of [false, true]) {
+    const id = `close-${asked}`
+    const { a, b, ia, ib } = await two(id, note('n', '0'))
+    a.write(ia, 'n', 'a'); await ia.flush()
+    b.write(ib, 'n', 'b'); if (asked) await ib.flush()
+    assert.equal(b.boards.unsaved(), asked)
+    await Promise.all([ib.dispose()])
+    const copies = (await listed()).filter((x) => x.name === `${id} unsavedCopy`)
+    assert.equal(copies.length, 1)
+    assert.deepEqual([textsOf(onDisk(`${id}.json`)), textsOf(onDisk(`${copies[0].id}.json`))], [['a'], ['b']])
+  }
+  // Nothing of its own: no copy.
+  const { a, ia, ib } = await two('close-none', note('n', '0'))
+  a.write(ia, 'n', 'a'); await ia.flush()
+  ib.store.set((d) => ({ ...d, view: { x: 1, y: 1, scale: 1 } })); await ib.dispose()
+  assert.equal((await listed()).filter((x) => x.name.startsWith('close-none')).length, 1)
+  assert.deepEqual(textsOf(onDisk('close-none.json')), ['a'])
+})
+
+test('a canvas deleted elsewhere does not come back by itself', async () => {
+  const { a, b, ib } = await two('gone', note('n', '0'))
+  await a.boards.remove('gone')
+  b.write(ib, 'n', 'mine'); assert.equal(await ib.flush(), false)
+  assert.deepEqual([clash(ib), fs.existsSync(path.join(dir, 'gone.json'))], ['gone', false])
+  await b.boards.keepMine('gone')
+  const { open, active } = b.boards.tabs.get()
+  assert.ok(!open.includes('gone'))
+  assert.deepEqual(textsOf(onDisk(`${active}.json`)), ['mine'])
+  const other = await two('gone-2', note('n', '0'))
+  await other.a.boards.remove('gone-2')
+  await other.ib.check()
+  assert.equal(clash(other.ib), 'gone')
+  await other.b.boards.takeTheirs('gone-2')
+  assert.ok(!other.b.boards.tabs.get().open.includes('gone-2'))
+  assert.ok(!fs.existsSync(path.join(dir, 'gone-2.json')))
+})
+
+test('deleting a canvas while two versions of it are waiting for a decision keeps both', async () => {
+  const { a, b, ia, ib } = await two('del', note('n', '0'))
+  a.write(ia, 'n', 'a'); await ia.flush()
+  b.write(ib, 'n', 'b'); await ib.flush()
+  await b.boards.remove('del')
+  assert.equal((await listed()).filter((x) => x.name.startsWith('del')).length, 0)
+  const gone = (await api('/trash')).boards.filter((x) => x.name.startsWith('del'))
+  assert.deepEqual(gone.map((x) => textsOf(JSON.parse(fs.readFileSync(path.join(dir, '.trash', x.file)))).join()).sort(), ['a', 'b'])
+})
+
+const JOB = { id: 'v', type: 'video', status: 'running', params: { prompt: 'x', model: 'm' }, outputs: {}, job: { rid: 'request-1', id: 'job1' }, x: 0, y: 0, w: 300, h: 300 }
+const arrives = (c) => (c.path.startsWith('/video/') ? new Response(JSON.stringify({ status: 'completed', url: '/api/infinite-canvas/media/v1.mp4' })) : null)
+test('a video that two windows wait for is no reason to ask anybody', async () => {
+  await api('/boards/wait', { name: 'wait', doc: doc(note('n', '0'), JOB) })
+  const [a, b] = [openWindow({ before: arrives }), openWindow({ before: arrives })]
+  a.T.FETCHED.wait = 1; b.T.FETCHED.wait = 1
+  const [ia, ib] = [await a.open('wait'), await b.open('wait')]
+  const has = (inst) => (inst.store.get().notes[1].outputs.video || {}).url
+  await until(() => has(ia) && has(ib))
+  await tick(60)
+  assert.deepEqual([clash(ia), clash(ib)], [null, null])
+  assert.ok(onDisk('wait.json').notes[1].outputs.video, 'and it is saved in the end')
+  a.write(a.boards.instance('wait'), 'n', 'a'); assert.equal(await a.boards.instance('wait').flush(), true)
+})
+
+test('while a decision is open no video is asked for, and nothing already running is lost', async () => {
+  const notes = [note('n', '0'), { ...JOB, status: 'idle', job: undefined }]
+  await api('/boards/pay', { name: 'pay', doc: doc(...notes) })
+  const [a, b] = [openWindow(), openWindow({ before: (c) => (c.path === '/models' ? new Response('{"video":[]}') : arrives(c)) })]
+  const [ia, ib] = [await a.open('pay'), await b.open('pay')]
+  a.write(ia, 'n', 'a'); await ia.flush()
+  await ib.engine.runAll()
+  assert.equal(b.sent.filter((c) => c.path === '/video').length, 0)
+  assert.equal(clash(ib), 'changed')
+})
+
+test('the folder is what counts: files put there by hand show, and a damaged list loses nothing', async () => {
+  await api('/boards/kept', { name: '咖啡店', doc: doc(note('n', '0')) })
+  fs.writeFileSync(path.join(dir, '朋友的 画布.canvas.json'), JSON.stringify({ kind: 'dsh-infinite-canvas', name: '朋友的画布', doc: doc(note('n', 'hi')) }))
+  fs.writeFileSync(path.join(dir, 'plain.json'), `\uFEFF${JSON.stringify(doc(note('n', 'p')))}`)
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"not a canvas"}')
+  fs.writeFileSync(path.join(dir, 'abcdefg1234567x.json'), JSON.stringify(doc(note('n', '\n第一行\n二'))))
+  const find = async (name) => (await listed()).find((b) => b.name === name)
+  const friend = await find('朋友的画布')
+  assert.deepEqual([friend.nodes, !!(await find('plain')), !!(await find('package')), (await listed()).find((b) => b.id === 'abcdefg1234567x').hint], [1, true, false, '第一行'])
+  // It is a canvas like any other, and stays in its file.
+  let got = await api(`/boards/${friend.id}`)
+  assert.deepEqual(textsOf(got.doc), ['hi'])
+  const saved = await api(`/boards/${friend.id}`, { base: got.rev, doc: doc(note('n', 'hello')) })
+  assert.equal(saved.meta.name, '朋友的画布')
+  assert.deepEqual(textsOf(onDisk('朋友的 画布.canvas.json')), ['hello'])
+  // The list is damaged, and then somebody saves.
+  const before = (await listed()).map((b) => [b.id, b.name]).sort()
+  fs.writeFileSync(path.join(dir, 'index.json'), '{"version":1,"boa')
+  got = await api('/boards/kept'); await api('/boards/kept', { base: got.rev, doc: doc(note('n', 'x')) })
+  assert.deepEqual((await listed()).map((b) => [b.id, b.name]).sort(), before)
+  assert.ok(fs.existsSync(path.join(dir, 'index.damaged.bak')))
+  // Changed by another program: the page that has it open is told.
+  fs.writeFileSync(path.join(dir, 'kept.json'), JSON.stringify({ name: '咖啡店', ...doc(note('n', 'by hand')) }))
+  const late = await api('/boards/kept', { base: saved.rev, doc: doc(note('n', 'y')) })
+  assert.deepEqual([late.status, late.code, textsOf(late.doc)], [409, 'changed', ['by hand']])
+  // Damaged canvases are shown as such, never removed or written over.
+  fs.writeFileSync(path.join(dir, 'kept.json'), '{"name":"咖啡店","notes":[')
+  const bad = (await listed()).find((b) => b.id === 'kept')
+  assert.deepEqual([bad.name, bad.damaged], ['咖啡店', true])
+  assert.equal((await api('/boards/kept')).code, 'damaged')
+  assert.equal((await api('/boards/kept', { doc: doc() })).status, 409)
+  assert.equal(fs.readFileSync(path.join(dir, 'kept.json'), 'utf8'), '{"name":"咖啡店","notes":[')
+  // Deleted and brought back.
+  await api(`/boards/${friend.id}/delete`, {})
+  assert.ok(!fs.existsSync(path.join(dir, '朋友的 画布.canvas.json')))
+  const back = await api('/trash/restore', { file: (await api('/trash')).boards.find((b) => b.name === '朋友的画布').file })
+  assert.deepEqual([back.meta.name, textsOf((await api(`/boards/${back.meta.id}`)).doc)], ['朋友的画布', ['hello']])
+})
+
+test('a list that cannot be written stops nothing', async () => {
+  const index = path.join(dir, 'index.json')
+  await api('/boards/safe-1', { name: 'Safe', doc: doc() })
+  fs.rmSync(index); fs.mkdirSync(path.join(index, 'x'), { recursive: true }) // a folder in its place
+  const names = async () => (await listed()).map((b) => b.name)
+  const complain = console.error; console.error = () => {}
+  try {
+    assert.equal((await api('/boards/safe-2', { name: 'Safe too', doc: doc() })).status, 200)
+    assert.ok((await names()).includes('Safe too') && (await names()).includes('Safe'))
+    await api('/boards/safe-1/delete', {})
+    assert.ok(!(await names()).includes('Safe'))
+    await api('/trash/restore', { file: (await api('/trash')).boards.find((b) => b.name === 'Safe').file })
+    assert.ok((await names()).includes('Safe'))
+  } finally { console.error = complain; fs.rmSync(index, { recursive: true }) }
+  assert.ok((await names()).includes('Safe'))
+})
+
+test('a page from before this version cannot write over anything unseen', async () => {
+  await api('/boards/old', { name: 'old', doc: doc(note('n', '0')) })
+  const r = await api('/boards/old', { doc: doc(note('n', '1')) })
+  assert.deepEqual([r.status, r.code, textsOf(onDisk('old.json'))], [409, 'changed', ['0']])
+  assert.equal((await api('/boards/old', { doc: doc(note('n', '0')) })).status, 200, 'the same again is no change')
+})

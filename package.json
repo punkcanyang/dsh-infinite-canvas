@@ -23,6 +23,7 @@
   "files": [
     "index.js",
     "film.js",
+    "boards.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
