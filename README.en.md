@@ -33,7 +33,7 @@ Image review works from the same kind of criteria. It takes up to 12 pictures at
 
 ## The last step happens here too
 
-<img src="assets/readme/film-en.jpg" width="100%" alt="The film node: two clips that can be dragged into order with transition, shape and narration settings above; the finished film at -14 LUFS and its SRT subtitles, ready to download, below">
+<img src="assets/readme/film-en.jpg" width="100%" alt="The film node: two clips that can be dragged into order with transition, shape and narration settings on the left; the finished film at -14 LUFS and its SRT subtitles, ready to download, on the right">
 
 The Film node takes several videos, narration, music and subtitle text, and cuts them together with `ffmpeg` on your own computer. No model is called, so it costs nothing. Drag the clips into order inside the node, and choose between cuts and dissolves. Music drops while somebody is speaking, and the finished film comes out at -14 LUFS. If the narration is longer than the pictures, the last frame is held; you can have the voice sped up or the rest cut off instead.
 
@@ -174,6 +174,7 @@ A canvas file contains your prompts and results, so look through it before you s
 - Subtitles are not burned into the picture. Load the SRT file in your player or editor.
 - A film can have up to 40 clips. Uploaded videos can be MP4, MOV or WebM, up to 4 GB each.
 - HDR footage is converted to standard colour and comes out slightly darker than the original.
+- A film whose sound is below -40 LUFS keeps its level instead of being pulled up to -14, which would only raise the noise.
 - Don't edit one canvas in two windows at once. The later save overwrites the earlier one.
 - If the gateway times out while a video is being requested, there is no way to tell whether it accepted the job. The node says so; check the gateway before running again.
 - Review scores come from a model. Watch anything you plan to publish yourself.
